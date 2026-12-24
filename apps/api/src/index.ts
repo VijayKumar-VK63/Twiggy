@@ -1,10 +1,8 @@
-import Fastify from "fastify";
+import { buildApp } from "./app.js";
+import { openDb } from "./db.js";
 
-const app = Fastify({ logger: true });
-
-app.get("/health", async () => {
-  return { ok: true };
-});
+const db = openDb();
+const app = buildApp(db, { logger: true });
 
 const port = Number(process.env.PORT ?? 3000);
 

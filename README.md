@@ -40,11 +40,22 @@ The restaurant and dish files come with the challenge brief and go in `packages/
 
 ## Test logins
 
-Test tokens are created with POST /api/eval/token. Documented in Stage 2.
+```bash
+curl -X POST http://localhost:3000/api/eval/token -H "Content-Type: application/json" -d "{\"diet\":\"veg\",\"allergens\":[\"peanut\"],\"city\":\"Pune\",\"budget\":500}"
+```
+
+The response is `{"token": "..."}`, which is used as the bearer token for `/mcp` and `/api/me`. Each call creates a new user.
 
 ## Eval token
 
-To be documented in Stage 2.
+| Requested diet | Allowed dish diet | Jain filter |
+| --- | --- | --- |
+| veg | veg | No |
+| jain | veg | Yes (`jainFriendly` must be true) |
+| eggetarian | veg, egg | No |
+| nonveg | veg, egg, nonveg | No |
+
+The token is returned once and only its hash is stored.
 
 ## Evaluation results
 
@@ -61,3 +72,4 @@ To be completed before submission.
 | 23 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Stage 0 setup | Monorepo scaffold, CI workflow | Audit auto-fix (not run) |
 | 23 Dec | OpenCode, same | Stage 1 loader | Loader, types, tests | Fixture edits (reverted) |
 | 24 Dec | OpenCode, same | CI fix | Skip logic for missing fixtures | None |
+| 24 Dec | OpenCode, same | Stage 2 auth | Auth, profile, eval token | None |
