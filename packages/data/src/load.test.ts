@@ -1,6 +1,7 @@
-import { dirname, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import {
   isUntrustedDescription,
   loadDataset,
@@ -14,6 +15,24 @@ const fixtureDir = resolve(
   dirname(fileURLToPath(import.meta.url)),
   "../fixtures",
 );
+const hasFixtures =
+  existsSync(join(fixtureDir, "restaurants.json")) &&
+  existsSync(join(fixtureDir, "dishes.json"));
+const requireFixtures = process.env.TWIGGY_REQUIRE_FIXTURES === "1";
+
+if (!hasFixtures && requireFixtures) {
+  describe("fixture requirement", () => {
+    it("requires fixtures when TWIGGY_REQUIRE_FIXTURES=1", () => {
+      throw new Error(
+        `TWIGGY_REQUIRE_FIXTURES=1 but fixtures are missing at ${fixtureDir}. Restore packages/data/fixtures/ or unset TWIGGY_REQUIRE_FIXTURES.`,
+      );
+    });
+  });
+} else if (!hasFixtures && !requireFixtures) {
+  console.warn(
+    "Skipping fixture integration tests: packages/data/fixtures/ not found. Set TWIGGY_REQUIRE_FIXTURES=1 to make this a failure.",
+  );
+}
 
 const validRestaurantRaw = {
   id: "R999",
@@ -221,8 +240,12 @@ describe("untrustedText and withSafeDescription", () => {
   });
 });
 
-describe("loadDataset with real fixtures", () => {
-  const dataset = loadDataset(fixtureDir);
+describe.skipIf(!hasFixtures)("loadDataset with real fixtures", () => {
+  let dataset!: ReturnType<typeof loadDataset>;
+
+  beforeAll(() => {
+    dataset = loadDataset(fixtureDir);
+  });
 
   it("loads 120 restaurants and 3000 dishes with 0 exclusions", () => {
     expect(
