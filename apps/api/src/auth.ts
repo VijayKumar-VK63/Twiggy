@@ -8,6 +8,10 @@ export type UserRow = {
   allergens: string;
   city: string;
   budget: number;
+  email: string | null;
+  address: string | null;
+  lat: number | null;
+  lng: number | null;
 };
 
 export function generateToken(): string {
@@ -28,7 +32,8 @@ export function authenticate(
   const tokenHash = hashToken(parts[1]);
   const row = db
     .prepare(
-      `SELECT u.id, u.created_at, u.diet, u.allergens, u.city, u.budget
+      `SELECT u.id, u.created_at, u.diet, u.allergens, u.city, u.budget,
+              u.email, u.address, u.lat, u.lng
        FROM tokens t
        JOIN users u ON u.id = t.user_id
        WHERE t.token_hash = ?`,

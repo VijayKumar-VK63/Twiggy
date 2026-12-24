@@ -30,11 +30,16 @@ export function openDb(
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
-      created_at TEXT,
-      diet TEXT,
-      allergens TEXT,
-      city TEXT,
-      budget INTEGER
+      created_at TEXT NOT NULL,
+      diet TEXT NOT NULL,
+      allergens TEXT NOT NULL,
+      city TEXT NOT NULL,
+      budget INTEGER NOT NULL,
+      email TEXT UNIQUE,
+      password_hash TEXT,
+      address TEXT,
+      lat REAL,
+      lng REAL
     );
     CREATE TABLE IF NOT EXISTS tokens (
       token_hash TEXT PRIMARY KEY,

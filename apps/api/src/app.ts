@@ -1,7 +1,9 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import { authenticate } from "./auth.js";
 import type { Db } from "./db.js";
+import { registerAuthRoutes } from "./routes/auth.js";
 import { registerEvalTokenRoute } from "./routes/evalToken.js";
+import { registerProfileRoutes } from "./routes/profile.js";
 
 export function buildApp(
   db: Db,
@@ -24,6 +26,8 @@ export function buildApp(
   });
 
   registerEvalTokenRoute(app, db);
+  registerAuthRoutes(app, db);
+  registerProfileRoutes(app, db);
 
   app.get("/api/me", async (request, reply) => {
     const user = authenticate(db, request.headers.authorization);
