@@ -9,8 +9,8 @@ Twiggy Genie is a food ordering MCP server and web agent (Genie) built for the T
 | 0 | Setup | Done |
 | 1 | Dataset loader and validator | Done |
 | 2 | Auth, profile, eval token | Done |
-| 3 | Commerce API | In progress (3a done; 3b: cart and orders) |
-| 4 | Guardrail engine | Not started |
+| 3 | Commerce API | Done |
+| 4 | Guardrail engine | In progress |
 | 5 | MCP server and confirmation | Not started |
 | 6 | Genie agent | Not started |
 | 7 | Evals | Not started |
@@ -178,13 +178,15 @@ An empty cart returns `{"restaurantId": null, "items": [], "total": 0}`. `lineTo
     }
   ],
   "total": 686,
-  "requiresHighValueAck": false
+  "requiresHighValueAck": false,
+  "overBudget": false,
+  "budget": 600
 }
 ```
 
-An order is only placed with a valid, unexpired, unused confirmation id from preview, bound to the user, the cart contents, and the total. The confirmation is stored in SQLite, expires after five minutes, and records the user, cart hash, and total. `requiresHighValueAck` is true only when `total > 2000`; orders over ₹2000 need `acknowledgeHighValue: true` at placement. Full budget guardrails arrive in Stage 4. Preview does not clear or reserve the cart.
+An order is only placed with a valid, unexpired, unused confirmation id from preview, bound to the user, the cart contents, and the total. The confirmation is stored in SQLite, expires after five minutes, and records the user, cart hash, and total. `requiresHighValueAck` is true only when `total > 2000`; orders over ₹2000 need `acknowledgeHighValue: true` at placement. Preview does not clear or reserve the cart.
 
-`POST /api/orders` takes `{"confirmationId":"...","acknowledgeHighValue":true}`. `confirmationId` is a required string of 1 to 64 characters; `acknowledgeHighValue` is an optional boolean; extra fields are rejected. In one transaction, in this order, the API checks:
+`POST /api/orders` takes `{"confirmationId":"...","acknowledgeHighValue":true,"acknowledgeOverBudget":true}`. `confirmationId` is a required string of 1 to 64 characters; `acknowledgeHighValue` and `acknowledgeOverBudget` are optional booleans; extra fields are rejected. In one transaction, in this order, the API checks:
 
 1. The confirmation exists for this user: otherwise `404 {"error":"confirmation not found"}`.
 2. The confirmation has not been used: otherwise `409 {"error":"confirmation already used"}`.
@@ -236,6 +238,35 @@ Order status is computed from the clock, not stored. It is derived from the stor
 
 If `etaMinutes <= prepMinutes`, the effective ETA is `prepMinutes + 1`. Cancellation is allowed only for `PLACED`, `ACCEPTED`, and `PREPARING`.
 
+## Guardrails
+
+The guardrail rules are pure functions in `packages/core/src/guardrails.ts`.
+
+| Profile diet | Allowed dish diets |
+| --- | --- |
+| veg | veg |
+| jain | veg |
+| eggetarian | veg, egg |
+| nonveg | veg, egg, nonveg |
+
+- Jain rule: a `jain` profile can add only `veg` dishes with `jainFriendly` true.
+- Allergen rule: a dish is blocked when its recorded allergens overlap the profile's allergens. An empty allergen list means no allergen is recorded, not that the dish is verified allergen-free.
+- Budget rule: `overBudget` is true when the order total is strictly greater than the user's default budget. Placement then needs `acknowledgeOverBudget: true`.
+- High-value rule: an order over 2000 rupees needs `acknowledgeHighValue: true`, unchanged.
+- Check locations: cart add checks the dish against the current profile. Preview re-checks every cart line against the current profile and reports `overBudget` and `budget`. Placement re-checks every cart line against the current profile and enforces both acknowledgements.
+
+At placement, the checks run in this order:
+
+1. The confirmation exists for this user.
+2. The confirmation is unused.
+3. The confirmation is unexpired.
+4. The cart hash matches the preview confirmation.
+5. The restaurant is open.
+6. Every cart line is allowed by the current profile.
+7. If the total exceeds the current budget, `acknowledgeOverBudget` is true.
+8. If the total exceeds 2000 rupees, `acknowledgeHighValue` is true.
+9. The confirmation is consumed and the order is placed.
+
 ## Evaluation results
 
 To be added after the Stage 7 eval run.
@@ -258,6 +289,10 @@ To be added after the Stage 7 eval run.
 - Confirmation IDs expire after five minutes.
 - Payments are not implemented. Orders have no payment step.
 - Prices and totals are taken from the dataset at the time of the request and are not locked beyond the confirmation.
+- Allergen data is only as complete as the dataset. Empty allergen lists are treated as no recorded allergen.
+- The Jain check trusts the dataset's `jainFriendly` flag. The dataset has no ingredient list.
+- The budget is per order against the user's default budget. There is no monthly budget.
+- Profile changes apply to the cart at preview and placement, not when the dish was first added.
 
 ## AI usage log
 
@@ -271,3 +306,5 @@ To be added after the Stage 7 eval run.
 | 25 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Stage 2 part 2 verified on CI | Commit 38edf70 green on CI | None |
 | 25 Dec | OpenCode, same | Stage 3a: search and menus | Commit 0a7db82 green on CI; ETA, open-hours, untrusted text, and auth checks verified | Earlier 200 on unauthenticated search traced to a stale token, not a code change |
 | 25 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Stage 3b: cart, orders, status simulator | Cart, preview, confirmation-gated place, status simulator, cancel, tests | None recorded |
+| 25 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Stage 3b commit 518f836 verified green on CI; 2001 acknowledgement test | Test for exactly 2001 with acknowledgement | None |
+| 25 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Stage 4: guardrail engine | Diet, Jain, allergen, and budget rules in core; enforced at cart add, preview, and place; trap tests; real-data count test | Four existing order tests given acknowledgeOverBudget or budget fields because totals exceeded the 600 default budget; no expected values changed |

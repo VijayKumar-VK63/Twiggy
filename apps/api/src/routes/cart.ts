@@ -1,6 +1,11 @@
-import { localMinuteOfDay } from "@twiggy/core";
+import {
+  checkDishForProfile,
+  localMinuteOfDay,
+  type GuardDish,
+  type Profile,
+} from "@twiggy/core";
 import type { FastifyInstance } from "fastify";
-import { authenticate } from "../auth.js";
+import { authenticate, type UserRow } from "../auth.js";
 import {
   listCartLines,
   toCartResponse,
@@ -30,6 +35,26 @@ const cartItemSchema = {
     },
   },
 };
+
+function parseAllergens(raw: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((value): value is string => typeof value === "string");
+    }
+  } catch {
+    return [];
+  }
+  return [];
+}
+
+function profileForUser(user: UserRow): Profile {
+  return {
+    diet: user.diet as Profile["diet"],
+    allergens: parseAllergens(user.allergens),
+    budget: user.budget,
+  };
+}
 
 export function registerCartRoutes(
   app: FastifyInstance,
@@ -72,6 +97,17 @@ export function registerCartRoutes(
         return reply
           .code(409)
           .send({ error: "cart already has items from another restaurant" });
+      }
+
+      const dishCheck = checkDishForProfile(profileForUser(user), {
+        diet: dish.diet as GuardDish["diet"],
+        jainFriendly: dish.jain_friendly !== 0,
+        allergens: parseAllergens(dish.allergens),
+      });
+      if (!dishCheck.ok) {
+        return reply
+          .code(409)
+          .send({ error: `dish not allowed: ${dishCheck.detail}` });
       }
 
       const now = clock();

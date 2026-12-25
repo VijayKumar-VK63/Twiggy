@@ -56,11 +56,33 @@ sequenceDiagram
   end
 ```
 
+## Guardrails
+
+```mermaid
+flowchart LR
+  CartAdd["POST /api/cart/items<br/>routes/cart.ts"]
+  Preview["POST /api/orders/preview<br/>routes/orders.ts"]
+  Place["POST /api/orders<br/>routes/orders.ts"]
+
+  subgraph Core["packages/core/src/guardrails.ts"]
+    CheckDish["checkDishForProfile<br/>diet, Jain, allergens"]
+    OverBudget["isOverBudget<br/>total > budget"]
+  end
+
+  CartAdd --> CheckDish
+  Preview --> CheckDish
+  Preview --> OverBudget
+  Place --> CheckDish
+  Place --> OverBudget
+```
+
+The cart add, preview, and place routes are the only callers of `checkDishForProfile` and `isOverBudget`.
+
 ## Confirmation rule
 
 The confirmation id is held in SQLite rather than in the model or client state. `POST /api/orders/preview` generates a random 32-byte base64url id and stores it with the user id, restaurant id, cart hash, total, creation time, expiry five minutes later, and a null `used_at`.
 
-`POST /api/orders` re-checks all of those fields in one SQLite transaction: the confirmation must belong to the user, be unused, be unexpired, match the current cart hash, and have an open restaurant, and an order over 2000 rupees must carry `acknowledgeHighValue: true`. Only after every check passes does it mark `used_at`, insert the order snapshot, clear the cart, and commit. A failed check rolls back, leaving the confirmation unused and the cart intact.
+`POST /api/orders` re-checks all of those fields in one SQLite transaction: the confirmation must belong to the user, be unused, be unexpired, match the current cart hash, and have an open restaurant, and an order over 2000 rupees must carry `acknowledgeHighValue: true`. Placement also re-checks every cart line against the user's current profile and requires acknowledgeOverBudget when the total exceeds the user's budget, both before the confirmation is consumed. Only after every check passes does it mark `used_at`, insert the order snapshot, clear the cart, and commit. A failed check rolls back, leaving the confirmation unused and the cart intact.
 
 ## Diagram
 
@@ -111,3 +133,4 @@ flowchart LR
 - The ETA heuristic is deliberately simple and documented as such.
 - Derived order status keeps the simulator stateless and easy to test with a fixed clock.
 - The confirmation is a database record, so a model cannot forge or replay it.
+- Rules live in a pure core module so they are tested without HTTP and reused by the MCP tools in Stage 5.

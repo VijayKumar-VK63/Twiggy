@@ -1,13 +1,17 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import {
   canCancelAt,
+  checkDishForProfile,
   estimateEtaMinutes,
   haversineKm,
   HIGH_VALUE_THRESHOLD_RUPEES,
+  isOverBudget,
   localMinuteOfDay,
   orderStatusAt,
   requiresHighValueAck,
+  type GuardDish,
   type OrderStatus,
+  type Profile,
 } from "@twiggy/core";
 import type { FastifyInstance } from "fastify";
 import { authenticate, type UserRow } from "../auth.js";
@@ -19,6 +23,7 @@ import {
   type CartLineRow,
 } from "../cart.js";
 import {
+  getDishRow,
   getRestaurantRow,
   restaurantIsOpen,
 } from "../catalog.js";
@@ -64,6 +69,7 @@ type OrderView = {
 type PlaceOrderBody = {
   confirmationId: string;
   acknowledgeHighValue?: boolean;
+  acknowledgeOverBudget?: boolean;
 };
 
 const placeOrderSchema = {
@@ -74,9 +80,47 @@ const placeOrderSchema = {
     properties: {
       confirmationId: { type: "string", minLength: 1, maxLength: 64 },
       acknowledgeHighValue: { type: "boolean" },
+      acknowledgeOverBudget: { type: "boolean" },
     },
   },
 };
+
+function parseAllergens(raw: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((value): value is string => typeof value === "string");
+    }
+  } catch {
+    return [];
+  }
+  return [];
+}
+
+function profileForUser(user: UserRow): Profile {
+  return {
+    diet: user.diet as Profile["diet"],
+    allergens: parseAllergens(user.allergens),
+    budget: user.budget,
+  };
+}
+
+function cartIsAllowed(
+  db: Db,
+  user: UserRow,
+  lines: CartLineRow[],
+): boolean {
+  const profile = profileForUser(user);
+  return lines.every((line) => {
+    const dish = getDishRow(db, line.dish_id);
+    if (!dish) return false;
+    return checkDishForProfile(profile, {
+      diet: dish.diet as GuardDish["diet"],
+      jainFriendly: dish.jain_friendly !== 0,
+      allergens: parseAllergens(dish.allergens),
+    }).ok;
+  });
+}
 
 function userLocation(user: UserRow): { lat: number; lng: number } {
   if (user.lat !== null && user.lng !== null) {
@@ -163,7 +207,14 @@ export function registerOrderRoutes(
       return reply.code(409).send({ error: "restaurant closed" });
     }
 
+    if (!cartIsAllowed(db, user, lines)) {
+      return reply.code(409).send({
+        error: "cart contains a dish not allowed for your profile",
+      });
+    }
+
     const cart = toCartResponse(lines);
+    const overBudget = isOverBudget(cart.total, user.budget);
     const confirmationId = randomBytes(32).toString("base64url");
     const createdAt = now.toISOString();
     const expiresAt = new Date(
@@ -191,6 +242,8 @@ export function registerOrderRoutes(
       items: cart.items,
       total: cart.total,
       requiresHighValueAck: requiresHighValueAck(cart.total),
+      overBudget,
+      budget: user.budget,
     });
   });
 
@@ -263,6 +316,24 @@ export function registerOrderRoutes(
         ) {
           db.exec("ROLLBACK");
           return reply.code(409).send({ error: "restaurant closed" });
+        }
+
+        if (!cartIsAllowed(db, user, lines)) {
+          db.exec("ROLLBACK");
+          return reply.code(409).send({
+            error: "cart contains a dish not allowed for your profile",
+          });
+        }
+
+        if (
+          isOverBudget(confirmation.total, user.budget) &&
+          body.acknowledgeOverBudget !== true
+        ) {
+          db.exec("ROLLBACK");
+          return reply.code(400).send({
+            error:
+              "acknowledgeOverBudget: must be true when the total exceeds your budget",
+          });
         }
 
         if (

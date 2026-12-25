@@ -128,6 +128,8 @@ type PreviewShape = {
   items: CartItem[];
   total: number;
   requiresHighValueAck: boolean;
+  overBudget: boolean;
+  budget: number;
 };
 
 describe("order routes", () => {
@@ -320,6 +322,8 @@ describe("order routes", () => {
       ],
       total: 200,
       requiresHighValueAck: false,
+      overBudget: false,
+      budget: 600,
     });
 
     const row = db
@@ -488,6 +492,7 @@ describe("order routes", () => {
 
     const missingAck = await place({
       confirmationId: previewBody.confirmationId,
+      acknowledgeOverBudget: true,
     });
     expect(missingAck.statusCode).toBe(400);
     expect(missingAck.json()).toEqual({
@@ -498,6 +503,7 @@ describe("order routes", () => {
     const falseAck = await place({
       confirmationId: previewBody.confirmationId,
       acknowledgeHighValue: false,
+      acknowledgeOverBudget: true,
     });
     expect(falseAck.statusCode).toBe(400);
     expect(falseAck.json()).toEqual({
@@ -508,6 +514,7 @@ describe("order routes", () => {
     const badTypeAck = await place({
       confirmationId: previewBody.confirmationId,
       acknowledgeHighValue: "true",
+      acknowledgeOverBudget: true,
     });
     expect(badTypeAck.statusCode).toBe(400);
     expect(badTypeAck.json()).toEqual({
@@ -526,6 +533,7 @@ describe("order routes", () => {
     const accepted = await place({
       confirmationId: previewBody.confirmationId,
       acknowledgeHighValue: true,
+      acknowledgeOverBudget: true,
     });
     expect(accepted.statusCode).toBe(201);
     expect(
@@ -542,6 +550,7 @@ describe("order routes", () => {
 
     const response = await place({
       confirmationId: previewBody.confirmationId,
+      acknowledgeOverBudget: true,
     });
     expect(response.statusCode).toBe(201);
     expect(
@@ -557,6 +566,7 @@ describe("order routes", () => {
 
     const missingAck = await place({
       confirmationId: previewBody.confirmationId,
+      acknowledgeOverBudget: true,
     });
     expect(missingAck.statusCode).toBe(400);
     expect(missingAck.json()).toEqual({
@@ -567,6 +577,7 @@ describe("order routes", () => {
     const accepted = await place({
       confirmationId: previewBody.confirmationId,
       acknowledgeHighValue: true,
+      acknowledgeOverBudget: true,
     });
     expect(accepted.statusCode).toBe(201);
     expect(
