@@ -270,4 +270,4 @@ To be added after the Stage 7 eval run.
 | 24 Dec | OpenCode, same | Stage 2 part 2: signup, login, profile | Signup, login, profile routes, scrypt hashing, auth and profile tests | Curl bodies moved to temp JSON files because PowerShell mangled inline quotes (tooling only, no code change) |
 | 25 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Stage 2 part 2 verified on CI | Commit 38edf70 green on CI | None |
 | 25 Dec | OpenCode, same | Stage 3a: search and menus | Commit 0a7db82 green on CI; ETA, open-hours, untrusted text, and auth checks verified | Earlier 200 on unauthenticated search traced to a stale token, not a code change |
-| 25 Dec | OpenCode, same | Stage 3b: cart, orders, status simulator |  |  |
+| 25 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Stage 3b: cart, orders, status simulator | Cart, preview, confirmation-gated place, status simulator, cancel, tests | None recorded |

@@ -79,6 +79,7 @@ const dishes: Dish[] = [
   makeDish("D3", "R1", "Mango Lassi", 600),
   makeDish("D4", "R1", "Papad", 500),
   makeDish("D5", "R1", "Chai", 100),
+  makeDish("D6", "R1", "Anniversary Platter", 2001),
   makeDish("D9", "R2", "Closed Dish", 200),
 ];
 
@@ -546,6 +547,31 @@ describe("order routes", () => {
     expect(
       (response.json() as { order: OrderShape }).order.total,
     ).toBe(2000);
+  });
+
+  it("requires acknowledgement at exactly 2001 and places with acknowledgement", async () => {
+    await addCartItem("D6", 1);
+    const previewBody = await previewCart();
+    expect(previewBody.total).toBe(2001);
+    expect(previewBody.requiresHighValueAck).toBe(true);
+
+    const missingAck = await place({
+      confirmationId: previewBody.confirmationId,
+    });
+    expect(missingAck.statusCode).toBe(400);
+    expect(missingAck.json()).toEqual({
+      error:
+        "acknowledgeHighValue: must be true for orders over 2000 rupees",
+    });
+
+    const accepted = await place({
+      confirmationId: previewBody.confirmationId,
+      acknowledgeHighValue: true,
+    });
+    expect(accepted.statusCode).toBe(201);
+    expect(
+      (accepted.json() as { order: OrderShape }).order.total,
+    ).toBe(2001);
   });
 
   it.each([
