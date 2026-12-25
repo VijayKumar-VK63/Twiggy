@@ -5,3 +5,7 @@ export const LOGIN_PATH = "/api/auth/login";
 export const PROFILE_PATH = "/api/profile";
 export const RESTAURANTS_PATH = "/api/restaurants";
 export const RESTAURANT_MENU_PATH_SUFFIX = "/menu";
+export const CART_PATH = "/api/cart";
+export const CART_ITEMS_PATH = "/api/cart/items";
+export const ORDERS_PATH = "/api/orders";
+export const ORDER_PREVIEW_PATH = "/api/orders/preview";

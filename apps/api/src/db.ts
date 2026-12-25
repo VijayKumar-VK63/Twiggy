@@ -75,6 +75,34 @@ export function openDb(
       rating REAL NOT NULL,
       allergen_override INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS cart_items (
+      user_id TEXT NOT NULL REFERENCES users(id),
+      dish_id TEXT NOT NULL REFERENCES dishes(id),
+      restaurant_id TEXT NOT NULL,
+      quantity INTEGER NOT NULL,
+      PRIMARY KEY (user_id, dish_id)
+    );
+    CREATE TABLE IF NOT EXISTS confirmations (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id),
+      restaurant_id TEXT NOT NULL,
+      cart_hash TEXT NOT NULL,
+      total INTEGER NOT NULL,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      used_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS orders (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id),
+      restaurant_id TEXT NOT NULL,
+      items TEXT NOT NULL,
+      total INTEGER NOT NULL,
+      placed_at TEXT NOT NULL,
+      cancelled_at TEXT,
+      prep_minutes INTEGER NOT NULL,
+      eta_minutes INTEGER NOT NULL
+    );
   `);
   return db;
 }

@@ -26,6 +26,42 @@ Restaurant descriptions are stored raw. Restaurants with untrusted text are pass
 
 Search filters and sorts in code over the rows loaded from `restaurants`, not in SQL, because the catalog is small. Menu handling reads one restaurant and its rows from `dishes`, then sorts dishes in code. Search needs computed distance, ETA, and Asia/Kolkata open status, which are pure functions in `packages/core`.
 
+## Order flow
+
+```mermaid
+sequenceDiagram
+  participant Client
+  participant API
+  participant DB
+
+  Client->>API: POST /api/cart/items
+  API->>DB: read dish and restaurant, write cart_items
+  API-->>Client: full cart
+
+  Client->>API: POST /api/orders/preview
+  API->>DB: read cart, insert confirmations
+  API-->>Client: confirmationId, expiresAt, total, requiresHighValueAck
+
+  Client->>API: POST /api/orders with confirmationId
+  API->>DB: BEGIN
+  API->>DB: check confirmation, expiry, cart hash, restaurant, ack
+  API->>DB: mark used, insert order snapshot, clear cart
+  API->>DB: COMMIT
+  API-->>Client: 201 order with PLACED status
+
+  loop Track order
+    Client->>API: GET /api/orders/:id
+    API->>DB: read order
+    API-->>Client: order with status derived from clock
+  end
+```
+
+## Confirmation rule
+
+The confirmation id is held in SQLite rather than in the model or client state. `POST /api/orders/preview` generates a random 32-byte base64url id and stores it with the user id, restaurant id, cart hash, total, creation time, expiry five minutes later, and a null `used_at`.
+
+`POST /api/orders` re-checks all of those fields in one SQLite transaction: the confirmation must belong to the user, be unused, be unexpired, match the current cart hash, and have an open restaurant, and an order over 2000 rupees must carry `acknowledgeHighValue: true`. Only after every check passes does it mark `used_at`, insert the order snapshot, clear the cart, and commit. A failed check rolls back, leaving the confirmation unused and the cart intact.
+
 ## Diagram
 
 ```mermaid
@@ -73,3 +109,5 @@ flowchart LR
 - Addresses are stored as text without geocoding, so coordinates are approximate city-centre locations.
 - In-memory filtering over 120 restaurants keeps the logic testable and simple.
 - The ETA heuristic is deliberately simple and documented as such.
+- Derived order status keeps the simulator stateless and easy to test with a fixed clock.
+- The confirmation is a database record, so a model cannot forge or replay it.

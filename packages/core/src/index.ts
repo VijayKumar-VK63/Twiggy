@@ -77,3 +77,62 @@ export function isWithinOpenHours(
   }
   return minuteOfDay >= open || minuteOfDay < close;
 }
+
+export const HIGH_VALUE_THRESHOLD_RUPEES = 2000;
+
+export function requiresHighValueAck(totalRupees: number): boolean {
+  return totalRupees > HIGH_VALUE_THRESHOLD_RUPEES;
+}
+
+export function cartTotal(
+  lines: { price: number; quantity: number }[],
+): number {
+  return lines.reduce(
+    (total, line) => total + line.price * line.quantity,
+    0,
+  );
+}
+
+export const ORDER_STATUSES = [
+  "PLACED",
+  "ACCEPTED",
+  "PREPARING",
+  "OUT_FOR_DELIVERY",
+  "DELIVERED",
+  "CANCELLED",
+] as const;
+
+export type OrderStatus = (typeof ORDER_STATUSES)[number];
+
+export function orderStatusAt(input: {
+  placedAt: Date;
+  cancelledAt: Date | null;
+  now: Date;
+  prepMinutes: number;
+  etaMinutes: number;
+}): OrderStatus {
+  const { placedAt, cancelledAt, now, prepMinutes, etaMinutes } = input;
+  if (
+    cancelledAt !== null &&
+    cancelledAt.getTime() <= now.getTime()
+  ) {
+    return "CANCELLED";
+  }
+  const effectiveEtaMinutes =
+    etaMinutes <= prepMinutes ? prepMinutes + 1 : etaMinutes;
+  const elapsedMinutes =
+    (now.getTime() - placedAt.getTime()) / 60000;
+  if (elapsedMinutes < 1) return "PLACED";
+  if (elapsedMinutes < 2) return "ACCEPTED";
+  if (elapsedMinutes < prepMinutes) return "PREPARING";
+  if (elapsedMinutes < effectiveEtaMinutes) return "OUT_FOR_DELIVERY";
+  return "DELIVERED";
+}
+
+export function canCancelAt(status: OrderStatus): boolean {
+  return (
+    status === "PLACED" ||
+    status === "ACCEPTED" ||
+    status === "PREPARING"
+  );
+}

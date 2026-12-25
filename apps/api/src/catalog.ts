@@ -1,3 +1,4 @@
+import { isWithinOpenHours } from "@twiggy/core";
 import type { Dish, Restaurant } from "@twiggy/data";
 import type { Db } from "./db.js";
 
@@ -127,4 +128,26 @@ export function listDishRows(db: Db, restaurantId: string): DishRow[] {
        WHERE restaurant_id = ?`,
     )
     .all(restaurantId) as DishRow[];
+}
+
+export function getDishRow(db: Db, id: string): DishRow | null {
+  const row = db
+    .prepare(
+      `SELECT id, restaurant_id, name, diet, jain_friendly, spice_level,
+              allergens, price, prep_minutes, rating, allergen_override
+       FROM dishes
+       WHERE id = ?`,
+    )
+    .get(id) as DishRow | undefined;
+  return row ?? null;
+}
+
+export function restaurantIsOpen(
+  row: RestaurantRow,
+  minuteOfDay: number,
+): boolean {
+  return (
+    row.is_open_flag !== 0 &&
+    isWithinOpenHours(minuteOfDay, row.opens_at, row.closes_at)
+  );
 }

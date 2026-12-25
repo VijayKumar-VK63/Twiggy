@@ -2,7 +2,9 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { authenticate } from "./auth.js";
 import type { Db } from "./db.js";
 import { registerAuthRoutes } from "./routes/auth.js";
+import { registerCartRoutes } from "./routes/cart.js";
 import { registerEvalTokenRoute } from "./routes/evalToken.js";
+import { registerOrderRoutes } from "./routes/orders.js";
 import { registerProfileRoutes } from "./routes/profile.js";
 import { registerRestaurantRoutes } from "./routes/restaurants.js";
 
@@ -31,6 +33,8 @@ export function buildApp(
   registerAuthRoutes(app, db);
   registerProfileRoutes(app, db);
   registerRestaurantRoutes(app, db, clock);
+  registerCartRoutes(app, db, clock);
+  registerOrderRoutes(app, db, clock);
 
   app.get("/api/me", async (request, reply) => {
     const user = authenticate(db, request.headers.authorization);

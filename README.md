@@ -9,7 +9,7 @@ Twiggy Genie is a food ordering MCP server and web agent (Genie) built for the T
 | 0 | Setup | Done |
 | 1 | Dataset loader and validator | Done |
 | 2 | Auth, profile, eval token | Done |
-| 3 | Commerce API | In progress (3a: search and menus) |
+| 3 | Commerce API | In progress (3a done; 3b: cart and orders) |
 | 4 | Guardrail engine | Not started |
 | 5 | MCP server and confirmation | Not started |
 | 6 | Genie agent | Not started |
@@ -114,6 +114,128 @@ Invalid queries return `400 {"error":"<field>: <reason>"}`. Untrusted restaurant
 
 Returns `{ "restaurant": {...}, "dishes": [...] }` for one restaurant. The restaurant object has `id`, `name`, `city`, `cuisine`, `description`, `isOpen`, and `etaMinutes`. Each dish has `id`, `name`, `diet`, `jainFriendly`, `spiceLevel`, `allergens`, `price`, `prepMinutes`, and `rating`. Dishes are sorted by name, then id. All dishes are returned; diet and allergen filtering is not applied in this stage. `allergen_override` is internal and is not returned. An unknown restaurant id returns `404 {"error":"restaurant not found"}`.
 
+## Cart and orders
+
+All endpoints require `Authorization: Bearer <token>`. A missing or invalid token returns `401 {"error":"unauthorized"}`.
+
+A user has one cart, and every item in it must belong to the same restaurant. Cart items are returned sorted by `dishId`. Items can be added only while the restaurant is open at the current `Asia/Kolkata` time. Neither previewing nor failed placement clears the cart.
+
+| Operation | Method and path | Future MCP tool |
+| --- | --- | --- |
+| add to cart | `POST /api/cart/items` | `add_to_cart` |
+| view cart | `GET /api/cart` | `view_cart` |
+| preview order | `POST /api/orders/preview` | `preview_order` |
+| place order | `POST /api/orders` | `place_order` |
+| track order | `GET /api/orders/:id` | `track_order` |
+| cancel order | `POST /api/orders/:id/cancel` | `cancel_order` |
+
+### Cart endpoints
+
+`POST /api/cart/items` takes `{"dishId":"D0001","quantity":2}`. `dishId` is a string of 1 to 64 characters and `quantity` is an integer from 1 to 10; both are required and extra fields are rejected.
+
+- Unknown dish: `404 {"error":"dish not found"}`.
+- Different restaurant from the current cart: `409 {"error":"cart already has items from another restaurant"}`.
+- Closed restaurant: `409 {"error":"restaurant closed"}`.
+- Adding a dish that is already in the cart sums the quantities. If the sum exceeds 10, the response is `400 {"error":"quantity: must be at most 10"}` and the cart is unchanged.
+- Success is `200` with the full cart.
+
+`GET /api/cart` returns the cart:
+
+```json
+{
+  "restaurantId": "R001",
+  "items": [
+    {
+      "dishId": "D0001",
+      "name": "Mysore Masala Dosa",
+      "price": 343,
+      "quantity": 2,
+      "lineTotal": 686
+    }
+  ],
+  "total": 686
+}
+```
+
+An empty cart returns `{"restaurantId": null, "items": [], "total": 0}`. `lineTotal` is `price * quantity`, and `total` is the sum of line totals.
+
+### Order endpoints
+
+`POST /api/orders/preview` takes no body. It requires a non-empty cart and an open restaurant, returning `409 {"error":"cart is empty"}` or `409 {"error":"restaurant closed"}` otherwise. It creates a single-use confirmation:
+
+```json
+{
+  "confirmationId": "...",
+  "expiresAt": "2026-12-25T07:32:00.000Z",
+  "restaurantId": "R001",
+  "items": [
+    {
+      "dishId": "D0001",
+      "name": "Mysore Masala Dosa",
+      "price": 343,
+      "quantity": 2,
+      "lineTotal": 686
+    }
+  ],
+  "total": 686,
+  "requiresHighValueAck": false
+}
+```
+
+An order is only placed with a valid, unexpired, unused confirmation id from preview, bound to the user, the cart contents, and the total. The confirmation is stored in SQLite, expires after five minutes, and records the user, cart hash, and total. `requiresHighValueAck` is true only when `total > 2000`; orders over ₹2000 need `acknowledgeHighValue: true` at placement. Full budget guardrails arrive in Stage 4. Preview does not clear or reserve the cart.
+
+`POST /api/orders` takes `{"confirmationId":"...","acknowledgeHighValue":true}`. `confirmationId` is a required string of 1 to 64 characters; `acknowledgeHighValue` is an optional boolean; extra fields are rejected. In one transaction, in this order, the API checks:
+
+1. The confirmation exists for this user: otherwise `404 {"error":"confirmation not found"}`.
+2. The confirmation has not been used: otherwise `409 {"error":"confirmation already used"}`.
+3. The current time is before `expiresAt`: otherwise `409 {"error":"confirmation expired"}`.
+4. The recomputed cart hash matches the confirmation: otherwise `409 {"error":"cart changed since preview"}`.
+5. The restaurant is open: otherwise `409 {"error":"restaurant closed"}`.
+6. If the total is over 2000 rupees, `acknowledgeHighValue` must be `true`: otherwise `400 {"error":"acknowledgeHighValue: must be true for orders over 2000 rupees"}`. This failure does not consume the confirmation.
+
+On success the confirmation is marked used, the order stores an item and price snapshot, the cart is cleared, and the response is `201`:
+
+```json
+{
+  "order": {
+    "id": "6f1d9f5e-...",
+    "restaurantId": "R001",
+    "items": [
+      {
+        "dishId": "D0001",
+        "name": "Mysore Masala Dosa",
+        "price": 343,
+        "quantity": 2,
+        "lineTotal": 686
+      }
+    ],
+    "total": 686,
+    "status": "PLACED",
+    "placedAt": "2026-12-25T07:27:00.000Z",
+    "etaMinutes": 14,
+    "cancelledAt": null
+  }
+}
+```
+
+Order ETA uses the restaurant's `prep_minutes` and the user's coordinates (or city-centre fallback) with the same haversine and 20 km/h rules as search.
+
+`GET /api/orders/:id` returns an order object directly and recomputes its status at the current clock. An unknown order or another user's order returns `404 {"error":"order not found"}`.
+
+`POST /api/orders/:id/cancel` returns the updated order object directly. Cancellation is allowed only while the derived status is `PLACED`, `ACCEPTED`, or `PREPARING`; otherwise it returns `409 {"error":"order cannot be cancelled"}`. Success sets `cancelledAt` and the status becomes `CANCELLED`. Unknown or another user's order returns `404 {"error":"order not found"}`.
+
+### Order status timeline
+
+Order status is computed from the clock, not stored. It is derived from the stored `placedAt`, `prepMinutes`, `etaMinutes`, `cancelledAt`, and the injected clock. Once `cancelledAt <= now`, status is `CANCELLED`. Otherwise elapsed time determines the status:
+
+- Under 1 minute: `PLACED`.
+- From 1 minute: `ACCEPTED`.
+- From 2 minutes until `prepMinutes`: `PREPARING`.
+- From `prepMinutes` until the effective ETA: `OUT_FOR_DELIVERY`.
+- At or after the effective ETA: `DELIVERED`.
+
+If `etaMinutes <= prepMinutes`, the effective ETA is `prepMinutes + 1`. Cancellation is allowed only for `PLACED`, `ACCEPTED`, and `PREPARING`.
+
 ## Evaluation results
 
 To be added after the Stage 7 eval run.
@@ -132,6 +254,10 @@ To be added after the Stage 7 eval run.
 - Open hours are checked against Asia/Kolkata time, regardless of the user's location.
 - Search returns at most 50 restaurants.
 - Restaurant and dish data come from the challenge dataset. Without the fixtures locally, the catalog is empty and search returns no results.
+- Order status is simulated from the clock. There are no real kitchen or rider events.
+- Confirmation IDs expire after five minutes.
+- Payments are not implemented. Orders have no payment step.
+- Prices and totals are taken from the dataset at the time of the request and are not locked beyond the confirmation.
 
 ## AI usage log
 
@@ -142,4 +268,6 @@ To be added after the Stage 7 eval run.
 | 24 Dec | OpenCode, same | CI fix | Skip logic for missing fixtures | None |
 | 24 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Stage 2 part 1: eval token and bearer auth | Eval token route, auth helpers, tests, Ajv strict mode | None recorded |
 | 24 Dec | OpenCode, same | Stage 2 part 2: signup, login, profile | Signup, login, profile routes, scrypt hashing, auth and profile tests | Curl bodies moved to temp JSON files because PowerShell mangled inline quotes (tooling only, no code change) |
-| 24 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Stage 2 part 2 commit 38edf70 verified green on CI | Auth, profile, eval token docs | None |
+| 25 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Stage 2 part 2 verified on CI | Commit 38edf70 green on CI | None |
+| 25 Dec | OpenCode, same | Stage 3a: search and menus | Commit 0a7db82 green on CI; ETA, open-hours, untrusted text, and auth checks verified | Earlier 200 on unauthenticated search traced to a stale token, not a code change |
+| 25 Dec | OpenCode, same | Stage 3b: cart, orders, status simulator |  |  |

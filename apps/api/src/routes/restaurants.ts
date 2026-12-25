@@ -1,7 +1,6 @@
 import {
   estimateEtaMinutes,
   haversineKm,
-  isWithinOpenHours,
   localMinuteOfDay,
 } from "@twiggy/core";
 import { withSafeDescription, type Restaurant } from "@twiggy/data";
@@ -11,6 +10,7 @@ import {
   getRestaurantRow,
   listDishRows,
   listRestaurantRows,
+  restaurantIsOpen,
   type DishRow,
   type RestaurantRow,
 } from "../catalog.js";
@@ -140,16 +140,6 @@ function toMenuDish(row: DishRow) {
     prepMinutes: row.prep_minutes,
     rating: row.rating,
   };
-}
-
-function restaurantIsOpen(
-  row: RestaurantRow,
-  minuteOfDay: number,
-): boolean {
-  return (
-    row.is_open_flag !== 0 &&
-    isWithinOpenHours(minuteOfDay, row.opens_at, row.closes_at)
-  );
 }
 
 export function registerRestaurantRoutes(

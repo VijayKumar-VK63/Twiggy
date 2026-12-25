@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+  canCancelAt,
+  cartTotal,
   estimateEtaMinutes,
   haversineKm,
+  HIGH_VALUE_THRESHOLD_RUPEES,
   isOpen,
   isWithinOpenHours,
   localMinuteOfDay,
+  ORDER_STATUSES,
+  orderStatusAt,
+  requiresHighValueAck,
   TRAVEL_SPEED_KMH,
 } from "./index.js";
 
@@ -84,5 +90,95 @@ describe("search and menu helpers", () => {
   it("treats equal open and close times as closed", () => {
     expect(isWithinOpenHours(600, "10:00", "10:00")).toBe(false);
     expect(isWithinOpenHours(0, "10:00", "10:00")).toBe(false);
+  });
+});
+
+describe("cart and order rules", () => {
+  it("sums cart lines", () => {
+    expect(
+      cartTotal([
+        { price: 120, quantity: 2 },
+        { price: 80, quantity: 3 },
+      ]),
+    ).toBe(480);
+  });
+
+  it("requires high-value acknowledgement only above 2000 rupees", () => {
+    expect(HIGH_VALUE_THRESHOLD_RUPEES).toBe(2000);
+    expect(requiresHighValueAck(2000)).toBe(false);
+    expect(requiresHighValueAck(2001)).toBe(true);
+  });
+
+  it("derives order status at each time boundary", () => {
+    const placedAt = new Date("2026-12-25T10:00:00Z");
+    const at = (minutes: number) =>
+      orderStatusAt({
+        placedAt,
+        cancelledAt: null,
+        now: new Date(placedAt.getTime() + minutes * 60000),
+        prepMinutes: 10,
+        etaMinutes: 30,
+      });
+
+    expect(at(0.9)).toBe("PLACED");
+    expect(at(1)).toBe("ACCEPTED");
+    expect(at(2)).toBe("PREPARING");
+    expect(at(10)).toBe("OUT_FOR_DELIVERY");
+    expect(at(30)).toBe("DELIVERED");
+  });
+
+  it("treats etaMinutes <= prepMinutes as prepMinutes + 1", () => {
+    const placedAt = new Date("2026-12-25T10:00:00Z");
+    const at = (minutes: number) =>
+      orderStatusAt({
+        placedAt,
+        cancelledAt: null,
+        now: new Date(placedAt.getTime() + minutes * 60000),
+        prepMinutes: 10,
+        etaMinutes: 10,
+      });
+
+    expect(at(10)).toBe("OUT_FOR_DELIVERY");
+    expect(at(11)).toBe("DELIVERED");
+  });
+
+  it("returns CANCELLED when cancelledAt is not after now", () => {
+    const placedAt = new Date("2026-12-25T10:00:00Z");
+    expect(
+      orderStatusAt({
+        placedAt,
+        cancelledAt: new Date(placedAt.getTime() + 60000),
+        now: new Date(placedAt.getTime() + 3 * 60000),
+        prepMinutes: 10,
+        etaMinutes: 30,
+      }),
+    ).toBe("CANCELLED");
+  });
+
+  it("ignores a cancelledAt in the future", () => {
+    const placedAt = new Date("2026-12-25T10:00:00Z");
+    expect(
+      orderStatusAt({
+        placedAt,
+        cancelledAt: new Date(placedAt.getTime() + 10 * 60000),
+        now: new Date(placedAt.getTime()),
+        prepMinutes: 10,
+        etaMinutes: 30,
+      }),
+    ).toBe("PLACED");
+  });
+
+  it("allows cancellation only for placed, accepted, and preparing", () => {
+    const expected: Record<(typeof ORDER_STATUSES)[number], boolean> = {
+      PLACED: true,
+      ACCEPTED: true,
+      PREPARING: true,
+      OUT_FOR_DELIVERY: false,
+      DELIVERED: false,
+      CANCELLED: false,
+    };
+    for (const status of ORDER_STATUSES) {
+      expect(canCancelAt(status)).toBe(expected[status]);
+    }
   });
 });
