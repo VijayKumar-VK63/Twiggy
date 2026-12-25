@@ -4,11 +4,13 @@ import type { Db } from "./db.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerEvalTokenRoute } from "./routes/evalToken.js";
 import { registerProfileRoutes } from "./routes/profile.js";
+import { registerRestaurantRoutes } from "./routes/restaurants.js";
 
 export function buildApp(
   db: Db,
-  options: { logger?: boolean } = {},
+  options: { logger?: boolean; clock?: () => Date } = {},
 ): FastifyInstance {
+  const clock = options.clock ?? (() => new Date());
   const app = Fastify({
     logger: options.logger ?? false,
     ajv: {
@@ -28,6 +30,7 @@ export function buildApp(
   registerEvalTokenRoute(app, db);
   registerAuthRoutes(app, db);
   registerProfileRoutes(app, db);
+  registerRestaurantRoutes(app, db, clock);
 
   app.get("/api/me", async (request, reply) => {
     const user = authenticate(db, request.headers.authorization);

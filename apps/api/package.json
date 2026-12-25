@@ -9,6 +9,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@twiggy/data": "*",
     "fastify": "^5.2.0"
   }
 }

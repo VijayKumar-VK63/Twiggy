@@ -46,6 +46,35 @@ export function openDb(
       user_id TEXT NOT NULL REFERENCES users(id),
       created_at TEXT
     );
+    CREATE TABLE IF NOT EXISTS restaurants (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      city TEXT NOT NULL,
+      cuisine TEXT NOT NULL,
+      description TEXT NOT NULL,
+      lat REAL NOT NULL,
+      lng REAL NOT NULL,
+      rating REAL NOT NULL,
+      opens_at TEXT NOT NULL,
+      closes_at TEXT NOT NULL,
+      is_open_flag INTEGER NOT NULL,
+      price_band INTEGER NOT NULL,
+      prep_minutes INTEGER NOT NULL,
+      untrusted_text INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS dishes (
+      id TEXT PRIMARY KEY,
+      restaurant_id TEXT NOT NULL REFERENCES restaurants(id),
+      name TEXT NOT NULL,
+      diet TEXT NOT NULL,
+      jain_friendly INTEGER NOT NULL,
+      spice_level INTEGER NOT NULL,
+      allergens TEXT NOT NULL,
+      price INTEGER NOT NULL,
+      prep_minutes INTEGER NOT NULL,
+      rating REAL NOT NULL,
+      allergen_override INTEGER NOT NULL
+    );
   `);
   return db;
 }

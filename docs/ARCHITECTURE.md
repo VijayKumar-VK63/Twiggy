@@ -13,12 +13,63 @@ Passwords are stored as salted scrypt hashes in `users.password_hash`. Email add
 
 User coordinates come from the city centre table keyed by the six allowed cities, so `lat` and `lng` are city-centre values rather than geocoded addresses.
 
+## Catalog and search
+
+SQLite also stores the catalog in two tables:
+
+- `restaurants` columns: `id`, `name`, `city`, `cuisine`, `description`, `lat`, `lng`, `rating`, `opens_at`, `closes_at`, `is_open_flag`, `price_band`, `prep_minutes`, `untrusted_text`.
+- `dishes` columns: `id`, `restaurant_id`, `name`, `diet`, `jain_friendly`, `spice_level`, `allergens`, `price`, `prep_minutes`, `rating`, `allergen_override`.
+
+At API boot, `loadDataset()` reads the fixture dataset and `seedCatalog()` replaces both tables in one transaction. If the fixtures are missing, the API logs a warning that the catalog is empty and continues starting.
+
+Restaurant descriptions are stored raw. Restaurants with untrusted text are passed through `withSafeDescription` before responses, so the placeholder replaces the description.
+
+Search filters and sorts in code over the rows loaded from `restaurants`, not in SQL, because the catalog is small. Menu handling reads one restaurant and its rows from `dishes`, then sorts dishes in code. Search needs computed distance, ETA, and Asia/Kolkata open status, which are pure functions in `packages/core`.
+
 ## Diagram
 
-To be drawn at Stage 3
+```mermaid
+flowchart LR
+  Client["Client"]
+
+  subgraph API["Fastify API"]
+    Health["GET /health"]
+    AuthRoutes["POST /api/eval/token<br/>POST /api/auth/signup<br/>POST /api/auth/login"]
+    ProfileRoutes["GET/PUT /api/profile<br/>GET /api/me"]
+    SearchRoutes["GET /api/restaurants<br/>GET /api/restaurants/:id/menu"]
+  end
+
+  subgraph DB["SQLite"]
+    Users[("users")]
+    Tokens[("tokens")]
+    Restaurants[("restaurants")]
+    Dishes[("dishes")]
+  end
+
+  Core["packages/core<br/>pure functions"]
+  Data["packages/data<br/>pure dataset loader"]
+
+  Client -->|HTTP JSON| Health
+  Client -->|HTTP JSON| AuthRoutes
+  Client -->|HTTP JSON| ProfileRoutes
+  Client -->|HTTP JSON| SearchRoutes
+  AuthRoutes --> Users
+  AuthRoutes --> Tokens
+  ProfileRoutes --> Users
+  ProfileRoutes --> Tokens
+  SearchRoutes --> Users
+  SearchRoutes --> Tokens
+  SearchRoutes --> Restaurants
+  SearchRoutes --> Dishes
+  SearchRoutes --> Core
+  Data -->|seed at boot| Restaurants
+  Data -->|seed at boot| Dishes
+```
 
 ## Trade-offs
 
 - SQLite keeps the demo self-contained and simple to run with no external database service.
 - scrypt is built into Node and avoids native build dependencies compared with argon2 or bcrypt.
 - Addresses are stored as text without geocoding, so coordinates are approximate city-centre locations.
+- In-memory filtering over 120 restaurants keeps the logic testable and simple.
+- The ETA heuristic is deliberately simple and documented as such.

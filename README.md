@@ -8,8 +8,8 @@ Twiggy Genie is a food ordering MCP server and web agent (Genie) built for the T
 | --- | --- | --- |
 | 0 | Setup | Done |
 | 1 | Dataset loader and validator | Done |
-| 2 | Auth, profile, eval token | In progress |
-| 3 | Commerce API | Not started |
+| 2 | Auth, profile, eval token | Done |
+| 3 | Commerce API | In progress (3a: search and menus) |
 | 4 | Guardrail engine | Not started |
 | 5 | MCP server and confirmation | Not started |
 | 6 | Genie agent | Not started |
@@ -21,6 +21,7 @@ Twiggy Genie is a food ordering MCP server and web agent (Genie) built for the T
 Requires Node 22 or newer. Run `npm install`, `npm test`, and `npm run dev:api`. The API listens on port 3000, and `GET /health` returns `{"ok":true}`.
 
 If data/twiggy.db exists from an earlier version, delete it. The schema changed in Stage 2 part 2.
+Search and menus need the dataset in packages/data/fixtures/ locally. CI runs without it, so those data checks are skipped.
 
 ## Environment variables
 
@@ -84,6 +85,35 @@ The token is returned once and only its hash is stored.
 
 Tokens are bearer tokens: one raw token is issued per session and only its SHA-256 hash is stored. Passwords are stored as salted scrypt hashes. Email addresses are stored lowercased and trimmed. Addresses are stored as text and are not geocoded; `lat` and `lng` are set to the centre of the user's city.
 
+## Search and menus
+
+Both endpoints require `Authorization: Bearer <token>`. A missing or invalid token returns `401 {"error":"unauthorized"}`.
+
+### GET /api/restaurants
+
+All query parameters are optional:
+
+- `q`: case-insensitive text match on restaurant name or cuisine, at most 100 characters.
+- `cuisine`: one of `Biryani`, `Chinese`, `Desserts`, `Healthy`, `North Indian`, `Seafood`, `South Indian`, or `Street Food`.
+- `city`: one of `Bengaluru`, `Chennai`, `Delhi`, `Hyderabad`, `Mumbai`, or `Pune`.
+- `priceBand`: integer `1`, `2`, or `3`.
+- `minRating`: number from `0` to `5`.
+- `maxEta`: integer from `1` to `240` minutes.
+- `openOnly`: `"true"` or `"false"`, default `"false"`.
+- `limit`: integer from `1` to `50`, default `20`.
+
+Each result includes `id`, `name`, `city`, `cuisine`, `description`, `rating`, `priceBand`, `isOpen`, `distanceKm`, and `etaMinutes`. Distance is the haversine straight-line distance in kilometres, rounded to one decimal. ETA is `prepMinutes + ceil(distanceKm / 20 * 60)`, where travel speed is 20 km/h and prep time is the restaurant's longest dish prep time. Results are sorted by `etaMinutes` ascending, then rating descending, then id ascending, and capped at `limit`.
+
+`isOpen` is true only when the restaurant's stored open flag is true and the current time is within its open hours. All open-hours checks use `Asia/Kolkata` time regardless of the user's city. If the closing time is later than the opening time, the window is `opensAt <= minute < closesAt`. If closing time is earlier, the window crosses midnight and is `minute >= opensAt` or `minute < closesAt`. Equal opening and closing times count as closed.
+
+The search uses the user's stored `lat` and `lng`. If either is missing (as with eval-token users), it uses `CITY_CENTRES` for the user's city.
+
+Invalid queries return `400 {"error":"<field>: <reason>"}`. Untrusted restaurant descriptions are returned as `[description withheld: contains instructions]`.
+
+### GET /api/restaurants/:id/menu
+
+Returns `{ "restaurant": {...}, "dishes": [...] }` for one restaurant. The restaurant object has `id`, `name`, `city`, `cuisine`, `description`, `isOpen`, and `etaMinutes`. Each dish has `id`, `name`, `diet`, `jainFriendly`, `spiceLevel`, `allergens`, `price`, `prepMinutes`, and `rating`. Dishes are sorted by name, then id. All dishes are returned; diet and allergen filtering is not applied in this stage. `allergen_override` is internal and is not returned. An unknown restaurant id returns `404 {"error":"restaurant not found"}`.
+
 ## Evaluation results
 
 To be added after the Stage 7 eval run.
@@ -98,6 +128,10 @@ To be added after the Stage 7 eval run.
 - SQLite runs in one process. It is suitable for the demo, not for production.
 - Signup returns 409 for a registered email. This reveals which emails have accounts. It is required by the brief's duplicate handling and is accepted as a trade-off.
 - Each login creates a new token, and old tokens are never removed. Acceptable for the demo.
+- ETA uses straight-line distance at a fixed 20 km/h. It is not road-based.
+- Open hours are checked against Asia/Kolkata time, regardless of the user's location.
+- Search returns at most 50 restaurants.
+- Restaurant and dish data come from the challenge dataset. Without the fixtures locally, the catalog is empty and search returns no results.
 
 ## AI usage log
 
@@ -108,3 +142,4 @@ To be added after the Stage 7 eval run.
 | 24 Dec | OpenCode, same | CI fix | Skip logic for missing fixtures | None |
 | 24 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Stage 2 part 1: eval token and bearer auth | Eval token route, auth helpers, tests, Ajv strict mode | None recorded |
 | 24 Dec | OpenCode, same | Stage 2 part 2: signup, login, profile | Signup, login, profile routes, scrypt hashing, auth and profile tests | Curl bodies moved to temp JSON files because PowerShell mangled inline quotes (tooling only, no code change) |
+| 24 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Stage 2 part 2 commit 38edf70 verified green on CI | Auth, profile, eval token docs | None |
