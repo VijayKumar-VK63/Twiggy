@@ -9,3 +9,14 @@ export const CART_PATH = "/api/cart";
 export const CART_ITEMS_PATH = "/api/cart/items";
 export const ORDERS_PATH = "/api/orders";
 export const ORDER_PREVIEW_PATH = "/api/orders/preview";
+
+export const MCP_TOOL_NAMES = [
+  "search_restaurants",
+  "get_menu",
+  "add_to_cart",
+  "view_cart",
+  "preview_order",
+  "place_order",
+  "track_order",
+  "cancel_order",
+] as const;

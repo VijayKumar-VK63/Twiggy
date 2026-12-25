@@ -84,6 +84,37 @@ The confirmation id is held in SQLite rather than in the model or client state. 
 
 `POST /api/orders` re-checks all of those fields in one SQLite transaction: the confirmation must belong to the user, be unused, be unexpired, match the current cart hash, and have an open restaurant, and an order over 2000 rupees must carry `acknowledgeHighValue: true`. Placement also re-checks every cart line against the user's current profile and requires acknowledgeOverBudget when the total exceeds the user's budget, both before the confirmation is consumed. Only after every check passes does it mark `used_at`, insert the order snapshot, clear the cart, and commit. A failed check rolls back, leaving the confirmation unused and the cart intact.
 
+## MCP server
+
+```mermaid
+sequenceDiagram
+  participant Client
+  participant MCP as /mcp route
+  participant Auth as Bearer auth gate
+  participant Server as McpServer per request
+  participant Tool as MCP tool
+  participant API as Existing Fastify route
+  participant Core as packages/core guardrails
+
+  Client->>MCP: Streamable HTTP request + Authorization
+  MCP->>Auth: authenticate bearer token
+  alt missing or invalid token
+    Auth-->>Client: 401 unauthorized
+  else valid token
+    Auth->>Server: create server and stateless transport
+    Server->>Tool: validate Zod input and dispatch
+    Tool->>API: app.inject with bearer header
+    API->>Core: guardrail checks where the route requires them
+    Core-->>API: allow or deny
+    API-->>Tool: HTTP status and JSON
+    Tool-->>Client: structuredContent and text, or isError
+  end
+```
+
+The `/mcp` route authenticates in an `onRequest` hook before body parsing, then authenticates again before creating a fresh `McpServer` and `StreamableHTTPServerTransport` with `sessionIdGenerator: undefined`. The transport and server are closed when the response closes. No session or tool state is kept between requests.
+
+Each tool maps to one existing route and calls it with `app.inject`, forwarding the request's bearer header. Route status 400 or higher becomes a tool result with `isError: true` and the route's error string as text; success becomes `structuredContent` plus a JSON text copy. The MCP layer has no direct SQLite access and adds no guardrail logic of its own.
+
 ## Diagram
 
 ```mermaid
@@ -134,3 +165,4 @@ flowchart LR
 - Derived order status keeps the simulator stateless and easy to test with a fixed clock.
 - The confirmation is a database record, so a model cannot forge or replay it.
 - Rules live in a pure core module so they are tested without HTTP and reused by the MCP tools in Stage 5.
+- MCP tools call the existing routes through `app.inject`, so every route check is reused without duplicating rules or opening a real network socket.

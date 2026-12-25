@@ -10,8 +10,8 @@ Twiggy Genie is a food ordering MCP server and web agent (Genie) built for the T
 | 1 | Dataset loader and validator | Done |
 | 2 | Auth, profile, eval token | Done |
 | 3 | Commerce API | Done |
-| 4 | Guardrail engine | In progress |
-| 5 | MCP server and confirmation | Not started |
+| 4 | Guardrail engine | Done |
+| 5 | MCP server and confirmation | In progress |
 | 6 | Genie agent | Not started |
 | 7 | Evals | Not started |
 | 8 | Hardening and deployment | Not started |
@@ -120,7 +120,7 @@ All endpoints require `Authorization: Bearer <token>`. A missing or invalid toke
 
 A user has one cart, and every item in it must belong to the same restaurant. Cart items are returned sorted by `dishId`. Items can be added only while the restaurant is open at the current `Asia/Kolkata` time. Neither previewing nor failed placement clears the cart.
 
-| Operation | Method and path | Future MCP tool |
+| Operation | Method and path | MCP tool |
 | --- | --- | --- |
 | add to cart | `POST /api/cart/items` | `add_to_cart` |
 | view cart | `GET /api/cart` | `view_cart` |
@@ -238,6 +238,33 @@ Order status is computed from the clock, not stored. It is derived from the stor
 
 If `etaMinutes <= prepMinutes`, the effective ETA is `prepMinutes + 1`. Cancellation is allowed only for `PLACED`, `ACCEPTED`, and `PREPARING`.
 
+## MCP server
+
+The MCP endpoint is `http://localhost:3000/mcp` using Streamable HTTP. Every request requires `Authorization: Bearer <token>`, using the same bearer token as the HTTP API. A missing or invalid token returns `401 {"error":"unauthorized"}` before body parsing.
+
+The server is stateless: there is no MCP session, session id, or resumable stream. Each authenticated request creates a fresh `McpServer` and transport and closes them when the response ends. Tools call the existing Fastify routes in process with `app.inject`; they do not duplicate guardrail or confirmation logic. Successful tools return the route's parsed JSON as both `structuredContent` and JSON text. Route responses with status 400 or higher return `isError: true` with the route's error string as text.
+
+| Tool | Input | Maps to route |
+| --- | --- | --- |
+| `search_restaurants` | `q?`, `cuisine?`, `city?`, `priceBand?`, `minRating?`, `maxEta?`, `openOnly?`, `limit?` | `GET /api/restaurants` |
+| `get_menu` | `restaurantId` | `GET /api/restaurants/:id/menu` |
+| `add_to_cart` | `dishId`, `quantity` | `POST /api/cart/items` |
+| `view_cart` | none | `GET /api/cart` |
+| `preview_order` | none | `POST /api/orders/preview` |
+| `place_order` | `confirmationId`, `acknowledgeHighValue?`, `acknowledgeOverBudget?` | `POST /api/orders` |
+| `track_order` | `orderId` | `GET /api/orders/:id` |
+| `cancel_order` | `orderId` | `POST /api/orders/:id/cancel` |
+
+`search_restaurants` uses the same filters and defaults as the HTTP route; `openOnly` is a boolean in MCP and is converted to `"true"` or `"false"` for the query string. Input schemas reject unknown fields. In particular, `place_order` requires a `confirmationId` from `preview_order`; the MCP server does not invent one.
+
+### Connect with MCP Inspector
+
+1. Start the API with `npm run dev:api`. Search and menus need the dataset locally.
+2. Get a token from `POST /api/eval/token` as shown under Test logins above.
+3. Run `npx @modelcontextprotocol/inspector`.
+4. In the Inspector, choose the Streamable HTTP transport, set the URL to `http://localhost:3000/mcp`, and add the header `Authorization: Bearer <token>`.
+5. List tools to see all eight tools. For an end-to-end check, search restaurants, get a menu, add a dish, preview the order, and place it using the returned `confirmationId`.
+
 ## Guardrails
 
 The guardrail rules are pure functions in `packages/core/src/guardrails.ts`.
@@ -293,6 +320,9 @@ To be added after the Stage 7 eval run.
 - The Jain check trusts the dataset's `jainFriendly` flag. The dataset has no ingredient list.
 - The budget is per order against the user's default budget. There is no monthly budget.
 - Profile changes apply to the cart at preview and placement, not when the dish was first added.
+- The MCP endpoint is stateless: every request creates a fresh server and transport, with no session, stream resumption, or server-initiated notifications.
+- MCP uses the same bearer token header as the HTTP API; there is no MCP OAuth flow.
+- MCP tools call the existing HTTP routes through `app.inject`, so they inherit the API's guardrails and limitations.
 
 ## AI usage log
 
@@ -308,3 +338,5 @@ To be added after the Stage 7 eval run.
 | 25 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Stage 3b: cart, orders, status simulator | Cart, preview, confirmation-gated place, status simulator, cancel, tests | None recorded |
 | 25 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Stage 3b commit 518f836 verified green on CI; 2001 acknowledgement test | Test for exactly 2001 with acknowledgement | None |
 | 25 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Stage 4: guardrail engine | Diet, Jain, allergen, and budget rules in core; enforced at cart add, preview, and place; trap tests; real-data count test | Four existing order tests given acknowledgeOverBudget or budget fields because totals exceeded the 600 default budget; no expected values changed |
+| 25 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Stage 4 verified | Commit a6ebd38 accepted; Stage 4 complete | None |
+| 25 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Stage 5: MCP server | Stateless auth-gated `/mcp`, eight zod-validated tools via `app.inject`, SDK client tests, Inspector and 401 live checks, README and architecture docs | Guardrail test uses the existing route error string `dish not allowed: veg profile cannot order nonveg dish` instead of the summarized `dish not allowed: diet`; no route behavior changed |
