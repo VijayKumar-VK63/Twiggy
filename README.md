@@ -120,6 +120,8 @@ curl -X POST http://localhost:3000/api/auth/login -H "Content-Type: application/
 - Dataset: `restaurants.json` and `dishes.json` supplied as Render Secret Files under `/etc/secrets`, with `TWIGGY_DATA_DIR=/etc/secrets`. If the dataset is not supplied, the catalog is empty and search returns no results.
 - Free-tier notes: the service sleeps when idle, so the first request can take 30 to 60 seconds; SQLite data resets on restart.
 
+Live Genie chat depends on external LLM provider quota. When both providers are rate-limited, chat returns 502 and no order is placed. The MCP tools do not use an LLM; their behaviour is verified by apps/api/scripts/mcp-conformance.mjs against the live endpoint.
+
 ## Evaluation results
 
 Run date and time: 2026-12-26 16:00:04 IST (started 2026-12-26T10:30:04.746Z, finished 2026-12-26T10:46:09.595Z). This was one live run with `LLM_PROVIDERS=gemini,groq`. The current structured report is in `packages/evals/results/REPORT.md` and raw results are in `packages/evals/results/results.json`.

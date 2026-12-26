@@ -151,3 +151,18 @@ Entries are added during development, one per real failure.
 - Current mitigations: `/mcp` and `/api/genie/chat` require a bearer token from a registered or eval-created user, and the request body is capped by Fastify's default `bodyLimit` of `1048576` bytes (1 MiB).
 - Fix: upgrade to `zod@4.6.7`; this is a breaking change.
 - Status: open, deferred past deadline
+
+## 2026-12-27 — Phase 0 local scenario failed (model 429)
+
+- First run evidence: `node apps/api/scripts/phase0-scenario.mjs http://localhost:3000` exited 1. Turn 1 returned 200 with no tool calls, cart total 0, and no rupee amounts; turn 2 returned 200 with `view_cart:200`, cart total 0, and no rupee amounts; turn 3 returned 502 with no tool calls and cart total 0, so the script printed FAIL.
+- First run log evidence: the third scenario `genie_turn` line has `outcome: "model_error"`, `rounds: 2`, `tools: []`; the route warning gives `reason: "LLM request failed with status 429"`.
+- Retry evidence: all three turns returned 502 with no tool calls and cart total 0; all three `genie_turn` lines are `outcome: "model_error"`, `rounds: 1`, `tools: []`, `provider: "gemini"`, `model: "gemini-3.5-flash-lite"`, and all three route warnings give `reason: "LLM request failed with status 429"`.
+- Cause: the configured upstream model request was rate-limited, so `/api/genie/chat` returned `502 {"error":"genie model unavailable"}` before a reply or tool call.
+- Status: open; stopped at the first failure without changing prompts, gates, or scenario rules. The live scenario is not yet verified green.
+
+## 27 Dec: live Genie chat unavailable because provider quota was exhausted
+
+- Date: 27 Dec.
+- What happened: live Genie chat was unavailable because provider quota was exhausted. The three scenario turns returned 502 with `genie_turn` outcome `model_error`, rounds `1`, tools none, and provider `gemini`; route warnings cited upstream HTTP 429.
+- MCP evidence: the MCP tools do not depend on the LLM. Their behaviour is verified by `apps/api/scripts/mcp-conformance.mjs` against both localhost and the live endpoint: PASS 10, FAIL 0, SKIP 1 (ETA search returned zero results).
+- Status: open until provider quota is restored.
