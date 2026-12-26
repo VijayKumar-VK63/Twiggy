@@ -7,12 +7,14 @@ What works today:
 - `search_restaurants`: search restaurants by text, cuisine, city, price band, rating, ETA, and open status.
 - `get_menu`: fetch a restaurant and its full menu.
 - `add_to_cart`: add a dish to the bearer user's single-restaurant cart.
+- `update_cart_item`: set a cart line quantity or remove it with quantity `0`.
 - `view_cart`: view the cart and total.
+- `clear_cart`: remove every item from the cart.
 - `preview_order`: create a five-minute single-use confirmation and report budget and high-value acknowledgements.
 - `place_order`: place an order using a valid `confirmationId` and required acknowledgements.
 - `track_order`: fetch an order and its clock-derived status.
 - `cancel_order`: cancel an order before delivery.
-- Genie flow: the `/genie` chat page uses the same eight tools through `POST /api/genie/chat`, with a preview and explicit-yes gate before `place_order`.
+- Genie flow: the `/genie` chat page uses the same ten tools through `POST /api/genie/chat`, with a preview and explicit-yes gate before `place_order`.
 
 Quick start: run `npm install`, run `npm run dev:api`, and open `http://localhost:3000/genie`.
 
@@ -152,7 +154,8 @@ The per-provider usage table, per-category table, cost note, and intent-level de
 - The eval token endpoint is public and creates a user on every call. This is intentional for the automated tests.
 - Addresses are stored as text and are not geocoded. Every user's coordinates are the centre of their city.
 - node:sqlite is experimental on Node 22 and prints a warning.
-- There is no password reset, email verification, or rate limiting.
+- There is no password reset or email verification.
+- Rate limits are fixed-window counters in process memory per route and client IP: 20 eval tokens, 5 signups, 10 logins, and 30 Genie chat turns per minute. They reset on restart and are not shared across instances.
 - SQLite runs in one process. It is suitable for the demo, not for production.
 - Signup returns 409 for a registered email. This reveals which emails have accounts. It is required by the brief's duplicate handling and is accepted as a trade-off.
 - Each login creates a new token, and old tokens are never removed. Acceptable for the demo.
@@ -176,7 +179,7 @@ The per-provider usage table, per-category table, cost note, and intent-level de
 - On a yes turn with a live preview, the agent forces `place_order` as the named tool choice with the remembered `confirmationId`. A provider 400 on that named tool choice stops the turn and is not failed over, including to auto; no order is placed.
 - Genie places an order only on a whole-message plain confirmation; extra instructions do not place an order. See [Genie web agent](docs/API.md#genie-web-agent).
 - On a plain yes with a live preview, the server issues `place_order` itself using the stored `confirmationId` if the model does not; the model cannot choose a different one. See [Genie web agent](docs/API.md#genie-web-agent).
-- Chat history is client-supplied and limited to the last 20 messages; the server does not persist conversations, traces, or an audit log of model turns.
+- Chat history is client-supplied and limited to the last 20 messages; the server does not persist conversations or traces. It logs one structured `genie_turn` info line per completed turn without message text, tokens, keys, or tool arguments.
 - The agent makes at most six model calls per turn and does not stream responses, so a long tool chain stops with the retry message instead of continuing indefinitely.
 - Eval results come from one run against a live model. Model output varies, so repeated runs will differ.
 - The hosted demo runs on Render's free tier. It sleeps when idle and resets SQLite data on restart.

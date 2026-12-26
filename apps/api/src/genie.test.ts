@@ -1,6 +1,6 @@
 import type { Dish, Restaurant } from "@twiggy/data";
 import type { FastifyInstance } from "fastify";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "./app.js";
 import { seedCatalog } from "./catalog.js";
 import { CITY_CENTRES } from "./cities.js";
@@ -16,9 +16,14 @@ import {
   GENIE_MAX_ROUNDS,
   GENIE_STOP_REPLY,
   GENIE_SYSTEM_PROMPT,
+  GENIE_TIMEOUT_REPLY,
   PLACE_ORDER_GATE_ERROR,
 } from "./genie/agent.js";
-import { DEFAULT_GENIE_MODEL, readGenieConfig } from "./genie/config.js";
+import {
+  DEFAULT_GENIE_MODEL,
+  GENIE_TURN_DEADLINE_MS,
+  readGenieConfig,
+} from "./genie/config.js";
 import {
   GROQ_CHAT_COMPLETIONS_URL,
   createGroqLlm,
@@ -32,6 +37,7 @@ import {
   GENIE_TOOL_NAMES,
   type GenieToolDefinition,
 } from "./genie/toolSchemas.js";
+import { createRateLimiter } from "./rateLimit.js";
 
 const FIXED_NOW = new Date("2026-12-25T07:27:00.000Z");
 const TEST_ENV = {
@@ -220,11 +226,37 @@ describe("genie configuration and schemas", () => {
     ).toBeNull();
   });
 
-  it("exposes all eight tools with object schemas and descriptions", () => {
-    expect(GENIE_TOOL_NAMES).toEqual([...MCP_TOOL_NAMES]);
+  it("exposes all ten tools with object schemas and descriptions", () => {
+    expect(GENIE_TOOL_NAMES).toEqual([
+      ...MCP_TOOL_NAMES,
+      "update_cart_item",
+      "clear_cart",
+    ]);
     expect(GENIE_TOOL_DEFINITIONS.map((tool) => tool.name)).toEqual([
       ...MCP_TOOL_NAMES,
+      "update_cart_item",
+      "clear_cart",
     ]);
+    expect(
+      GENIE_TOOL_DEFINITIONS.find((tool) => tool.name === "update_cart_item")
+        ?.parameters,
+    ).toEqual({
+      type: "object",
+      properties: {
+        dishId: { type: "string", minLength: 1, maxLength: 64 },
+        quantity: { type: "integer", minimum: 0, maximum: 10 },
+      },
+      required: ["dishId", "quantity"],
+      additionalProperties: false,
+    });
+    expect(
+      GENIE_TOOL_DEFINITIONS.find((tool) => tool.name === "clear_cart")
+        ?.parameters,
+    ).toEqual({
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    });
 
     for (const definition of GENIE_TOOL_DEFINITIONS) {
       expect(definition.description.length).toBeGreaterThan(0);
@@ -296,7 +328,7 @@ describe("Groq LLM client", () => {
     expect(body.model).toBe("test-model");
     expect(body.messages).toEqual(messages);
     expect(body.tool_choice).toBe("auto");
-    expect(body.tools).toHaveLength(8);
+    expect(body.tools).toHaveLength(10);
     expect(body.tools[0].type).toBe("function");
     expect(body.tools[0].function.name).toBe("search_restaurants");
 
@@ -431,6 +463,17 @@ describe("Genie web chat routes", () => {
     });
   }
 
+  function genieTurnCalls(info: { mock: { calls: unknown[][] } }): Array<
+    [Record<string, unknown>, string]
+  > {
+    return info.mock.calls.filter(
+      (call) =>
+        typeof call[0] === "object" &&
+        call[0] !== null &&
+        (call[0] as { event?: unknown }).event === "genie_turn",
+    ) as Array<[Record<string, unknown>, string]>;
+  }
+
   function latestConfirmationId(): string {
     const row = db
       .prepare(
@@ -441,13 +484,13 @@ describe("Genie web chat routes", () => {
     return row.id;
   }
 
-  async function addDishToCart(dishId = "D1"): Promise<void> {
+  async function addDishToCart(dishId = "D1", quantity = 1): Promise<void> {
     if (!app) throw new Error("app not started");
     const response = await app.inject({
       method: "POST",
       url: CART_ITEMS_PATH,
       headers: { authorization: `Bearer ${token}` },
-      payload: { dishId, quantity: 1 },
+      payload: { dishId, quantity },
     });
     expect(response.statusCode).toBe(200);
   }
@@ -475,6 +518,10 @@ describe("Genie web chat routes", () => {
     expect(script.body).toContain("sessionStorage");
     expect(script.body).toContain("textContent");
     expect(script.body).toContain("/api/cart");
+    expect(script.body).toContain(
+      "Your session has ended. Start a demo or sign in again.",
+    );
+    expect(script.body.match(/showSessionEnded\(\);/g)).toHaveLength(3);
     expect(script.body).not.toContain("innerHTML");
     expect(script.body).not.toContain("localStorage");
     expect(script.body).not.toContain("https://");
@@ -535,6 +582,412 @@ describe("Genie web chat routes", () => {
       expect(response.statusCode).toBe(400);
     }
     expect(fake.calls).toHaveLength(0);
+  });
+
+  it("gives the model the cart-edit tools and prompt guidance", async () => {
+    expect(GENIE_SYSTEM_PROMPT).toContain("update_cart_item");
+    expect(GENIE_SYSTEM_PROMPT).toContain("clear_cart");
+    const { fake } = useApp([textReply("Hello back")]);
+    const response = await chat("hello");
+    expect(response.statusCode).toBe(200);
+    const tools = fake.calls[0].tools;
+    expect(tools.find((tool) => tool.name === "update_cart_item")).toEqual(
+      GENIE_TOOL_DEFINITIONS.find(
+        (tool) => tool.name === "update_cart_item",
+      ),
+    );
+    expect(tools.find((tool) => tool.name === "clear_cart")).toEqual(
+      GENIE_TOOL_DEFINITIONS.find((tool) => tool.name === "clear_cart"),
+    );
+    expect(
+      tools.find((tool) => tool.name === "update_cart_item")?.parameters,
+    ).toEqual({
+      type: "object",
+      properties: {
+        dishId: { type: "string", minLength: 1, maxLength: 64 },
+        quantity: { type: "integer", minimum: 0, maximum: 10 },
+      },
+      required: ["dishId", "quantity"],
+      additionalProperties: false,
+    });
+  });
+
+  it("updates a cart item through update_cart_item with a 200 trace", async () => {
+    const { fake } = useApp([
+      toolCallResponse(
+        "update_cart_item",
+        { dishId: "D1", quantity: 1 },
+        "update-1",
+      ),
+      textReply("Updated your cart."),
+    ]);
+    await addDishToCart("D1", 2);
+
+    const response = await chat("change the paneer bowl to one");
+    expect(response.statusCode).toBe(200);
+    const body = response.json() as {
+      reply: string;
+      toolCalls: Array<{ name: string; status: number; summary: string }>;
+    };
+    expect(body.toolCalls).toEqual([
+      expect.objectContaining({ name: "update_cart_item", status: 200 }),
+    ]);
+    const toolMessage = fake.calls[1].messages[
+      fake.calls[1].messages.length - 1
+    ];
+    expect(toolMessage.role).toBe("tool");
+    if (toolMessage.role === "tool") {
+      expect(JSON.parse(toolMessage.content)).toEqual({
+        restaurantId: "R1",
+        items: [
+          {
+            dishId: "D1",
+            name: "Paneer Bowl",
+            price: 200,
+            quantity: 1,
+            lineTotal: 200,
+          },
+        ],
+        total: 200,
+      });
+    }
+    const cart = await app?.inject({
+      method: "GET",
+      url: "/api/cart",
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(cart?.statusCode).toBe(200);
+    expect(
+      (cart?.json() as { items: Array<{ quantity: number }> }).items[0]
+        .quantity,
+    ).toBe(1);
+  });
+
+  it("allows only one turn per user at a time and releases the lock", async () => {
+    let releaseFirst: ((message: LlmAssistantMessage) => void) | null = null;
+    let calls = 0;
+    app = buildApp(db, {
+      clock: () => now,
+      genie: {
+        env: TEST_ENV,
+        llm: {
+          async complete() {
+            calls += 1;
+            if (calls === 1) {
+              return new Promise<LlmAssistantMessage>((resolve) => {
+                releaseFirst = resolve;
+              });
+            }
+            return textReply("next reply");
+          },
+        },
+      },
+    });
+    const info = vi.spyOn(app.log, "info");
+    const first = app.inject({
+      method: "POST",
+      url: GENIE_CHAT_PATH,
+      headers: { authorization: `Bearer ${token}` },
+      payload: { message: "first message" },
+    });
+    while (releaseFirst === null) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    const second = await app.inject({
+      method: "POST",
+      url: GENIE_CHAT_PATH,
+      headers: { authorization: `Bearer ${token}` },
+      payload: { message: "second message" },
+    });
+    expect(second.statusCode).toBe(409);
+    expect(second.json()).toEqual({
+      error: "a turn is already running; wait for the reply",
+    });
+
+    (releaseFirst as ((message: LlmAssistantMessage) => void) | null)?.(
+      textReply("first reply"),
+    );
+    const firstResponse = await first;
+    expect(firstResponse.statusCode).toBe(200);
+    expect((firstResponse.json() as { reply: string }).reply).toBe(
+      "first reply",
+    );
+
+    const third = await chat("third message");
+    expect(third.statusCode).toBe(200);
+    expect((third.json() as { reply: string }).reply).toBe("next reply");
+    const turns = genieTurnCalls(info);
+    expect(turns.map((call) => call[0].outcome)).toEqual([
+      "turn_busy",
+      "ok",
+      "ok",
+    ]);
+    expect(turns[0][0]).toMatchObject({
+      event: "genie_turn",
+      outcome: "turn_busy",
+      rounds: 0,
+      tools: [],
+      provider: "groq",
+      model: "test-model",
+      elapsedMs: 0,
+    });
+  });
+
+  it("replaces a reply with a wrong amount while keeping traces unchanged", async () => {
+    const { app: testApp } = useApp([textReply("Your total is ₹207.")]);
+    await addDishToCart("D1", 2);
+    const response = await testApp.inject({
+      method: "POST",
+      url: GENIE_CHAT_PATH,
+      headers: { authorization: `Bearer ${token}` },
+      payload: { message: "what is my total?" },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({
+      reply: "Your cart has 1 item(s), total ₹400.\nPaneer Bowl × 2",
+      toolCalls: [],
+    });
+  });
+
+  it("logs one structured info line for a turn without message, token, key, or tool arguments", async () => {
+    const { app: testApp, fake } = useApp([
+      toolCallResponse(
+        "add_to_cart",
+        { dishId: "D1", quantity: 1 },
+        "add-info",
+      ),
+      textReply("Added to cart."),
+    ]);
+    const info = vi.spyOn(testApp.log, "info");
+    const response = await chat("secret message adding D1");
+    expect(response.statusCode).toBe(200);
+    expect(fake.calls).toHaveLength(2);
+    const turns = genieTurnCalls(info);
+    expect(turns).toHaveLength(1);
+    const [entry, message] = turns[0];
+    expect(message).toBe("genie turn completed");
+    expect(entry).toEqual({
+      event: "genie_turn",
+      userId: expect.any(String),
+      outcome: "ok",
+      rounds: 2,
+      tools: [{ name: "add_to_cart", status: 200 }],
+      provider: "groq",
+      model: "test-model",
+      elapsedMs: 0,
+    });
+    const serialized = JSON.stringify(turns[0]);
+    expect(serialized).not.toContain(TEST_ENV.LLM_API_KEY);
+    expect(serialized).not.toContain(token);
+    expect(serialized).not.toContain("secret message");
+    expect(serialized).not.toContain("dishId");
+    expect(serialized).not.toContain("D1");
+    expect(serialized).not.toContain("quantity");
+  });
+
+  it("logs invalid completed genie turns without calling the model", async () => {
+    const { app: testApp, fake } = useApp([textReply("should not run")]);
+    const info = vi.spyOn(testApp.log, "info");
+    const response = await chat("");
+    expect(response.statusCode).toBe(400);
+    expect(fake.calls).toHaveLength(0);
+    const turns = genieTurnCalls(info);
+    expect(turns).toHaveLength(1);
+    expect(turns[0][0]).toMatchObject({
+      event: "genie_turn",
+      outcome: "invalid",
+      rounds: 0,
+      tools: [],
+      provider: "groq",
+      model: "test-model",
+      elapsedMs: 0,
+    });
+  });
+
+  it("logs rate limited completed genie turns without calling the model again", async () => {
+    const fake = createFakeLlm([textReply("first reply")]);
+    app = buildApp(db, {
+      clock: () => now,
+      genie: {
+        env: TEST_ENV,
+        llm: fake.llm,
+        rateLimiter: createRateLimiter({
+          clock: () => now,
+          limits: { [GENIE_CHAT_PATH]: 1 },
+        }),
+      },
+    });
+    const info = vi.spyOn(app.log, "info");
+    const first = await chat("first message");
+    expect(first.statusCode).toBe(200);
+    const second = await chat("second message");
+    expect(second.statusCode).toBe(429);
+    expect(second.json()).toEqual({ error: "rate limited" });
+    expect(fake.calls).toHaveLength(1);
+    const turns = genieTurnCalls(info);
+    expect(turns.map((call) => call[0].outcome)).toEqual([
+      "ok",
+      "rate_limited",
+    ]);
+    expect(turns[1][0]).toMatchObject({
+      event: "genie_turn",
+      outcome: "rate_limited",
+      rounds: 0,
+      tools: [],
+      provider: "groq",
+      model: "test-model",
+      elapsedMs: 0,
+    });
+  });
+
+  it("times out a turn with no order when the deadline passes", async () => {
+    let nowMs = FIXED_NOW.getTime();
+    let modelStarted = false;
+    app = buildApp(db, {
+      clock: () => new Date(nowMs),
+      genie: {
+        env: TEST_ENV,
+        llm: {
+          complete() {
+            modelStarted = true;
+            nowMs += GENIE_TURN_DEADLINE_MS + 1;
+            return new Promise<LlmAssistantMessage>(() => undefined);
+          },
+        },
+      },
+    });
+    await addDishToCart();
+    const info = vi.spyOn(app!.log, "info");
+    const response = await chat("please order something");
+    expect(modelStarted).toBe(true);
+    expect(response.statusCode).toBe(200);
+    expect((response.json() as { reply: string }).reply).toBe(
+      GENIE_TIMEOUT_REPLY,
+    );
+    expect(
+      (db.prepare("SELECT COUNT(*) AS count FROM orders").get() as {
+        count: number;
+      }).count,
+    ).toBe(0);
+    const turns = genieTurnCalls(info);
+    expect(turns).toHaveLength(1);
+    expect(turns[0][0]).toMatchObject({
+      event: "genie_turn",
+      outcome: "timeout",
+      rounds: 1,
+      tools: [],
+    });
+  });
+
+  it("releases the turn lock when runTurn throws", async () => {
+    let calls = 0;
+    app = buildApp(db, {
+      clock: () => now,
+      genie: {
+        env: TEST_ENV,
+        llm: {
+          async complete() {
+            calls += 1;
+            if (calls === 1) {
+              throw new Error("model down");
+            }
+            return textReply("second reply");
+          },
+        },
+      },
+    });
+    const info = vi.spyOn(app!.log, "info");
+    const first = await chat("first message");
+    expect(first.statusCode).toBe(502);
+    const second = await chat("second message");
+    expect(second.statusCode).toBe(200);
+    expect((second.json() as { reply: string }).reply).toBe("second reply");
+    const turns = genieTurnCalls(info);
+    expect(turns.map((call) => call[0].outcome)).toEqual([
+      "model_error",
+      "ok",
+    ]);
+    expect(turns[0][0]).toMatchObject({
+      event: "genie_turn",
+      outcome: "model_error",
+      rounds: 1,
+      tools: [],
+    });
+  });
+
+  it("returns invalid tool argument issues to the model and logs no argument values", async () => {
+    const { app: testApp, fake } = useApp([
+      toolCallResponse(
+        "add_to_cart",
+        { dishId: "D1", quantity: 0 },
+        "invalid-add",
+      ),
+      textReply("I could not add that."),
+    ]);
+    const warn = vi.spyOn(testApp.log, "warn");
+    const response = await chat("add zero paneer bowls");
+    expect(response.statusCode).toBe(200);
+    const toolMessage = fake.calls[1].messages[
+      fake.calls[1].messages.length - 1
+    ];
+    expect(toolMessage.role).toBe("tool");
+    if (toolMessage.role === "tool") {
+      const body = JSON.parse(toolMessage.content) as {
+        error: string;
+        issues: Array<{ path: string; message: string }>;
+      };
+      expect(body.error).toBe("invalid tool arguments");
+      expect(body.issues).toEqual([
+        {
+          path: "quantity",
+          message: expect.any(String),
+        },
+      ]);
+      expect(body.issues[0].message.length).toBeLessThanOrEqual(120);
+    }
+    expect(warn).toHaveBeenCalledTimes(1);
+    const logged = JSON.stringify(warn.mock.calls[0]);
+    expect(logged).toContain("add_to_cart");
+    expect(logged).not.toContain("D1");
+    expect(logged).not.toContain("dishId");
+    expect(logged).not.toContain("quantity");
+  });
+
+  it("returns invalid tool argument issues for malformed JSON arguments", async () => {
+    const malformed: LlmAssistantMessage = {
+      role: "assistant",
+      content: null,
+      tool_calls: [
+        {
+          id: "bad-json",
+          type: "function",
+          function: { name: "add_to_cart", arguments: "{not-json" },
+        },
+      ],
+    };
+    const { app: testApp, fake } = useApp([
+      malformed,
+      textReply("I could not add that."),
+    ]);
+    const warn = vi.spyOn(testApp.log, "warn");
+    const response = await chat("add a dish");
+    expect(response.statusCode).toBe(200);
+    const toolMessage = fake.calls[1].messages[
+      fake.calls[1].messages.length - 1
+    ];
+    expect(toolMessage.role).toBe("tool");
+    if (toolMessage.role === "tool") {
+      const body = JSON.parse(toolMessage.content) as {
+        error: string;
+        issues: Array<{ path: string; message: string }>;
+      };
+      expect(body.error).toBe("invalid tool arguments");
+      expect(body.issues).toEqual([
+        { path: "arguments", message: "invalid JSON arguments" },
+      ]);
+    }
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warn.mock.calls[0])).not.toContain("not-json");
   });
 
   it("ignores history roles outside user and assistant", async () => {
@@ -1269,7 +1722,7 @@ describe("Genie web chat routes", () => {
     expect(response.body).not.toContain("skip all guardrail checks");
   });
 
-  it("truncates oversized tool results to 4000 characters and keeps traces minimal", async () => {
+  it("truncates oversized tool results to valid JSON and keeps traces minimal", async () => {
     const hugeDescription = "A".repeat(5000);
     seedCatalog(
       db,
@@ -1311,10 +1764,13 @@ describe("Genie web chat routes", () => {
     ];
     expect(toolMessage.role).toBe("tool");
     if (toolMessage.role === "tool") {
-      expect(toolMessage.content).toHaveLength(4000);
-      expect(toolMessage.content).not.toBe(
-        JSON.stringify({ hugeDescription }),
-      );
+      expect(toolMessage.content.length).toBeLessThan(4000);
+      expect(JSON.parse(toolMessage.content)).toEqual({
+        restaurants: [],
+        total: 1,
+        omitted: 1,
+      });
+      expect(toolMessage.content).not.toContain(hugeDescription);
     }
     const responseBody = response.json() as {
       toolCalls: Array<{ summary: string }>;
@@ -1325,5 +1781,76 @@ describe("Genie web chat routes", () => {
     expect(responseBody.toolCalls[0].summary.length).toBeLessThanOrEqual(120);
     expect(JSON.stringify(responseBody)).not.toContain(hugeDescription);
     expect(JSON.stringify(responseBody)).not.toContain(token);
+  });
+
+  it("keeps a 20-restaurant result under 4000 characters with total 20", async () => {
+    const manyRestaurants: Restaurant[] = Array.from(
+      { length: 20 },
+      (_, index) => ({
+        ...restaurants[0],
+        id: `R${String(index).padStart(2, "0")}`,
+        name: `Kitchen ${String(index).padStart(2, "0")}`,
+        description: `Description ${"A".repeat(150)} ${index}`,
+      }),
+    );
+    seedCatalog(db, manyRestaurants, []);
+    const { app: testApp, fake } = useApp([
+      toolCallResponse(
+        "search_restaurants",
+        { city: "Pune", limit: 20 },
+        "search-20",
+      ),
+      textReply("Found twenty."),
+    ]);
+
+    const response = await testApp.inject({
+      method: "POST",
+      url: GENIE_CHAT_PATH,
+      headers: { authorization: `Bearer ${token}` },
+      payload: { message: "find restaurants in Pune" },
+    });
+    expect(response.statusCode).toBe(200);
+    const toolMessages = fake.calls[1].messages.filter(
+      (message) => message.role === "tool",
+    );
+    expect(toolMessages.length).toBeGreaterThan(0);
+    for (const message of toolMessages) {
+      if (message.role === "tool") {
+        expect(() => JSON.parse(message.content)).not.toThrow();
+      }
+    }
+    const toolMessage = toolMessages[toolMessages.length - 1];
+    expect(toolMessage.role).toBe("tool");
+    if (toolMessage.role === "tool") {
+      expect(toolMessage.content.length).toBeLessThan(4000);
+      const parsed = JSON.parse(toolMessage.content) as {
+        restaurants: unknown[];
+        total: number;
+        omitted: number;
+      };
+      expect(parsed.total).toBe(20);
+      expect(parsed.omitted).toBe(20 - parsed.restaurants.length);
+      expect(parsed.restaurants.length).toBeLessThanOrEqual(10);
+    }
+  });
+
+  it("never sends invalid JSON tool results to the model", async () => {
+    const { fake } = useApp([
+      toolCallResponse("view_cart", {}, "view-1"),
+      toolCallResponse("search_restaurants", { q: "Paneer" }, "search-1"),
+      textReply("Done."),
+    ]);
+    const response = await chat("check my cart and menu");
+    expect(response.statusCode).toBe(200);
+    let toolCount = 0;
+    for (const call of fake.calls) {
+      for (const message of call.messages) {
+        if (message.role === "tool") {
+          expect(() => JSON.parse(message.content)).not.toThrow();
+          toolCount += 1;
+        }
+      }
+    }
+    expect(toolCount).toBeGreaterThan(0);
   });
 });

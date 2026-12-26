@@ -1,11 +1,16 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Dish, Restaurant } from "@twiggy/data";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
 import { seedCatalog } from "./catalog.js";
 import { CITY_CENTRES } from "./cities.js";
 import {
+  CART_ITEM_PATH_PREFIX,
   CART_ITEMS_PATH,
   CART_PATH,
+  MCP_PATH,
+  ORDER_PREVIEW_PATH,
   SIGNUP_PATH,
 } from "./contract.js";
 import { openDb } from "./db.js";
@@ -117,6 +122,7 @@ describe("cart routes", () => {
   let app: ReturnType<typeof buildApp>;
   let now: Date;
   let token: string;
+  const clients: Client[] = [];
 
   beforeEach(async () => {
     db = openDb(":memory:");
@@ -134,6 +140,13 @@ describe("cart routes", () => {
   });
 
   afterEach(async () => {
+    for (const client of clients.splice(0)) {
+      try {
+        await client.close();
+      } catch {
+        // The test may already have closed the client.
+      }
+    }
     await app.close();
     db.close();
   });
@@ -166,6 +179,41 @@ describe("cart routes", () => {
     app.inject({
       method: "GET",
       url: CART_PATH,
+      headers:
+        authToken === null
+          ? {}
+          : { authorization: `Bearer ${authToken}` },
+    });
+
+  const updateItem = (
+    dishId: string,
+    payload: unknown,
+    authToken: string | null = token,
+  ) =>
+    app.inject({
+      method: "PUT",
+      url: `${CART_ITEM_PATH_PREFIX}/${dishId}`,
+      headers:
+        authToken === null
+          ? {}
+          : { authorization: `Bearer ${authToken}` },
+      payload: payload as Record<string, unknown>,
+    });
+
+  const clearCart = (authToken: string | null = token) =>
+    app.inject({
+      method: "DELETE",
+      url: CART_PATH,
+      headers:
+        authToken === null
+          ? {}
+          : { authorization: `Bearer ${authToken}` },
+    });
+
+  const previewOrder = (authToken: string | null = token) =>
+    app.inject({
+      method: "POST",
+      url: ORDER_PREVIEW_PATH,
       headers:
         authToken === null
           ? {}
@@ -404,5 +452,165 @@ describe("cart routes", () => {
         (item) => item.dishId,
       ),
     ).toEqual(["D1"]);
+  });
+
+  it("updates a cart item quantity down and returns the cart total", async () => {
+    await addItem({ dishId: "D1", quantity: 2 });
+
+    const response = await updateItem("D1", { quantity: 1 });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({
+      restaurantId: "R1",
+      items: [
+        {
+          dishId: "D1",
+          name: "Paneer Bowl",
+          price: 200,
+          quantity: 1,
+          lineTotal: 200,
+        },
+      ],
+      total: 200,
+    });
+  });
+
+  it("removes a cart line when PUT quantity is 0", async () => {
+    await addItem({ dishId: "D1", quantity: 2 });
+
+    const response = await updateItem("D1", { quantity: 0 });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({
+      restaurantId: null,
+      items: [],
+      total: 0,
+    });
+  });
+
+  it("returns 404 when updating a dish not in the cart", async () => {
+    const response = await updateItem("D2", { quantity: 1 });
+    expect(response.statusCode).toBe(404);
+    expect(response.json()).toEqual({ error: "dish not in cart" });
+  });
+
+  it("returns 400 for PUT quantity 11", async () => {
+    await addItem({ dishId: "D1", quantity: 1 });
+
+    const response = await updateItem("D1", { quantity: 11 });
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({ error: "quantity: must be <= 10" });
+  });
+
+  it("clears the cart with DELETE /api/cart", async () => {
+    await addItem({ dishId: "D1", quantity: 2 });
+    await addItem({ dishId: "D2", quantity: 1 });
+
+    const response = await clearCart();
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({
+      restaurantId: null,
+      items: [],
+      total: 0,
+    });
+  });
+
+  it("does not allow a removed dish to be placed", async () => {
+    await addItem({ dishId: "D1", quantity: 2 });
+    const removed = await updateItem("D1", { quantity: 0 });
+    expect(removed.statusCode).toBe(200);
+
+    const preview = await previewOrder();
+    expect(preview.statusCode).toBe(409);
+    expect(preview.json()).toEqual({ error: "cart is empty" });
+  });
+
+  it("allows decreasing a cart item after the restaurant closes", async () => {
+    await addItem({ dishId: "D1", quantity: 2 });
+    now = new Date("2026-12-25T17:30:00Z");
+
+    const decrease = await updateItem("D1", { quantity: 1 });
+    expect(decrease.statusCode).toBe(200);
+    expect(decrease.json()).toEqual({
+      restaurantId: "R1",
+      items: [
+        {
+          dishId: "D1",
+          name: "Paneer Bowl",
+          price: 200,
+          quantity: 1,
+          lineTotal: 200,
+        },
+      ],
+      total: 200,
+    });
+
+    const increase = await updateItem("D1", { quantity: 2 });
+    expect(increase.statusCode).toBe(409);
+    expect(increase.json()).toEqual({ error: "restaurant closed" });
+  });
+
+  it("returns 401 for unauthenticated cart update and clear", async () => {
+    const put = await updateItem("D1", { quantity: 1 }, null);
+    expect(put.statusCode).toBe(401);
+    expect(put.json()).toEqual({ error: "unauthorized" });
+
+    const clear = await clearCart(null);
+    expect(clear.statusCode).toBe(401);
+    expect(clear.json()).toEqual({ error: "unauthorized" });
+  });
+
+  it("updates and clears the cart through the MCP client", async () => {
+    const address = await app.listen({ port: 0, host: "127.0.0.1" });
+    const transport = new StreamableHTTPClientTransport(
+      new URL(MCP_PATH, address),
+      {
+        requestInit: {
+          headers: { authorization: `Bearer ${token}` },
+        },
+      },
+    );
+    const client = new Client({ name: "cart-mcp-test", version: "0.1.0" });
+    await client.connect(transport);
+    clients.push(client);
+
+    type McpResult = {
+      structuredContent?: Record<string, unknown>;
+      isError?: boolean;
+    };
+
+    const added = (await client.callTool({
+      name: "add_to_cart",
+      arguments: { dishId: "D1", quantity: 2 },
+    })) as unknown as McpResult;
+    expect(added.isError).not.toBe(true);
+
+    const updated = (await client.callTool({
+      name: "update_cart_item",
+      arguments: { dishId: "D1", quantity: 1 },
+    })) as unknown as McpResult;
+    expect(updated.isError).not.toBe(true);
+    expect(updated.structuredContent).toEqual({
+      restaurantId: "R1",
+      items: [
+        {
+          dishId: "D1",
+          name: "Paneer Bowl",
+          price: 200,
+          quantity: 1,
+          lineTotal: 200,
+        },
+      ],
+      total: 200,
+    });
+
+    const cleared = (await client.callTool({
+      name: "clear_cart",
+      arguments: {},
+    })) as unknown as McpResult;
+    expect(cleared.isError).not.toBe(true);
+    expect(cleared.structuredContent).toEqual({
+      restaurantId: null,
+      items: [],
+      total: 0,
+    });
   });
 });

@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { FastifyInstance, HTTPMethods } from "fastify";
 import { z } from "zod";
 import {
+  CART_ITEM_PATH_PREFIX,
   CART_ITEMS_PATH,
   CART_PATH,
   MCP_TOOL_NAMES,
@@ -11,6 +12,9 @@ import {
   RESTAURANT_MENU_PATH_SUFFIX,
 } from "../contract.js";
 import { CITIES } from "../validation.js";
+
+const EXTRA_TOOL_NAMES = ["update_cart_item", "clear_cart"] as const;
+type ToolName = (typeof MCP_TOOL_NAMES)[number] | (typeof EXTRA_TOOL_NAMES)[number];
 
 const CUISINES = [
   "Biryani",
@@ -48,6 +52,15 @@ const addToCartInput = z
     quantity: z.number().int().min(1).max(10),
   })
   .strict();
+
+const updateCartItemInput = z
+  .object({
+    dishId: z.string().min(1).max(64),
+    quantity: z.number().int().min(0).max(10),
+  })
+  .strict();
+
+const clearCartInput = z.object({}).strict();
 
 const emptyInput = z.object({}).strict();
 
@@ -189,10 +202,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isToolName(
-  name: string,
-): name is (typeof MCP_TOOL_NAMES)[number] {
-  return (MCP_TOOL_NAMES as readonly string[]).includes(name);
+function isToolName(name: string): name is ToolName {
+  return (
+    (MCP_TOOL_NAMES as readonly string[]).includes(name) ||
+    (EXTRA_TOOL_NAMES as readonly string[]).includes(name)
+  );
+}
+
+type InvalidToolIssue = {
+  path: string;
+  message: string;
+};
+
+function invalidToolIssues(error: z.ZodError): InvalidToolIssue[] {
+  return error.issues.slice(0, 5).map((issue) => ({
+    path:
+      issue.path.length > 0
+        ? issue.path.map((part) => String(part)).join(".")
+        : "body",
+    message: issue.message.slice(0, 120),
+  }));
 }
 
 async function callRoute(
@@ -287,6 +316,25 @@ export async function executeTool(
         });
       }
 
+      case "update_cart_item": {
+        const input = updateCartItemInput.parse(args);
+        return callRoute(app, {
+          method: "PUT",
+          url: `${CART_ITEM_PATH_PREFIX}/${encodeURIComponent(input.dishId)}`,
+          authorization,
+          payload: { quantity: input.quantity },
+        });
+      }
+
+      case "clear_cart": {
+        clearCartInput.parse(args);
+        return callRoute(app, {
+          method: "DELETE",
+          url: CART_PATH,
+          authorization,
+        });
+      }
+
       case "preview_order": {
         emptyInput.parse(args);
         return callRoute(app, {
@@ -335,7 +383,15 @@ export async function executeTool(
     }
   } catch (error) {
     if (error instanceof z.ZodError) {
-      return { status: 400, body: { error: "invalid tool arguments" } };
+      const issues = invalidToolIssues(error);
+      app.log.warn(
+        { tool: name, issueCount: issues.length },
+        "invalid tool arguments",
+      );
+      return {
+        status: 400,
+        body: { error: "invalid tool arguments", issues },
+      };
     }
     throw error;
   }
@@ -485,6 +541,33 @@ export function registerMcpTools(
     async (args) =>
       toMcpResult(
         await executeTool(app, authorization, "cancel_order", args),
+      ),
+  );
+
+  server.registerTool(
+    "update_cart_item",
+    {
+      description:
+        "Set a cart item's quantity from 0 to 10; 0 removes the item.",
+      inputSchema: updateCartItemInput,
+      outputSchema: cartOutput,
+    },
+    async (args) =>
+      toMcpResult(
+        await executeTool(app, authorization, "update_cart_item", args),
+      ),
+  );
+
+  server.registerTool(
+    "clear_cart",
+    {
+      description: "Remove all items from the cart.",
+      inputSchema: clearCartInput,
+      outputSchema: cartOutput,
+    },
+    async (args) =>
+      toMcpResult(
+        await executeTool(app, authorization, "clear_cart", args),
       ),
   );
 }

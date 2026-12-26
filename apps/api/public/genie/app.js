@@ -247,11 +247,15 @@ async function refreshCart() {
     setCartStatus("");
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) {
-      clearSession("Session expired. Start a demo or connect a token.");
+      showSessionEnded();
       return;
     }
     setCartStatus(errorMessage(error));
   }
+}
+
+function showSessionEnded() {
+  clearSession("Your session has ended. Start a demo or sign in again.");
 }
 
 function clearSession(message) {
@@ -283,10 +287,12 @@ async function activateSession(tokenValue) {
   try {
     profile = await fetchProfile(tokenValue);
   } catch (error) {
-    if (
-      error instanceof ApiError &&
-      (error.status === 401 || error.status === 400)
-    ) {
+    if (error instanceof ApiError && error.status === 401) {
+      if (sessionStorage.getItem(TOKEN_KEY) === tokenValue) {
+        sessionStorage.removeItem(TOKEN_KEY);
+      }
+      showSessionEnded();
+    } else if (error instanceof ApiError && error.status === 400) {
       if (sessionStorage.getItem(TOKEN_KEY) === tokenValue) {
         sessionStorage.removeItem(TOKEN_KEY);
       }
@@ -395,7 +401,7 @@ async function sendMessage(event) {
     const payload = await readJson(response);
     if (!response.ok) {
       if (response.status === 401) {
-        clearSession("Session expired. Start a demo or connect a token.");
+        showSessionEnded();
         return;
       }
       throw new ApiError(

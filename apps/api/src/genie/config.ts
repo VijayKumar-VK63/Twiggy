@@ -1,5 +1,6 @@
 export const DEFAULT_GENIE_MODEL = "openai/gpt-oss-120b";
 export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+export const GENIE_TURN_DEADLINE_MS = 45000;
 
 export type GenieProviderName = "groq" | "gemini";
 

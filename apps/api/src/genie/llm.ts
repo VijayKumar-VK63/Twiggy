@@ -50,11 +50,13 @@ export type GenieLlm = {
     messages: LlmMessage[],
     tools: GenieToolDefinition[],
     toolChoice?: LlmToolChoice,
+    timeoutMs?: number,
   ): Promise<LlmAssistantMessage>;
   completeRound?(
     messages: LlmMessage[],
     tools: GenieToolDefinition[],
     toolChoice?: LlmToolChoice,
+    timeoutMs?: number,
   ): Promise<GenieLlmRound>;
 };
 
@@ -268,7 +270,12 @@ export function createGroqLlm(
     messages: LlmMessage[],
     tools: GenieToolDefinition[],
     toolChoice?: LlmToolChoice,
+    timeoutLimitMs?: number,
   ): Promise<GenieLlmRound> {
+    const attemptTimeoutMs =
+      timeoutLimitMs === undefined
+        ? timeoutMs
+        : Math.max(1, Math.min(timeoutMs, timeoutLimitMs));
     let lastError: unknown = new LlmRequestError("LLM request failed");
     for (const provider of providers) {
       try {
@@ -278,7 +285,7 @@ export function createGroqLlm(
           tools,
           toolChoice,
           fetchImpl,
-          timeoutMs,
+          attemptTimeoutMs,
         );
         return { message, provider: provider.provider, model: provider.model };
       } catch (error) {
@@ -292,8 +299,13 @@ export function createGroqLlm(
 
   return {
     completeRound,
-    async complete(messages, tools, toolChoice) {
-      const round = await completeRound(messages, tools, toolChoice);
+    async complete(messages, tools, toolChoice, timeoutLimitMs) {
+      const round = await completeRound(
+        messages,
+        tools,
+        toolChoice,
+        timeoutLimitMs,
+      );
       return round.message;
     },
   };

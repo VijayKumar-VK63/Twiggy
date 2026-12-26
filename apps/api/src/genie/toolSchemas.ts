@@ -12,7 +12,11 @@ const CUISINES = [
   "Street Food",
 ] as const;
 
-export type GenieToolName = (typeof MCP_TOOL_NAMES)[number];
+export type GenieToolSchemaName =
+  | (typeof MCP_TOOL_NAMES)[number]
+  | "update_cart_item"
+  | "clear_cart";
+export type GenieToolName = GenieToolSchemaName;
 
 export type GenieToolParameters = {
   type: "object";
@@ -89,13 +93,29 @@ export const GENIE_TOOL_SCHEMAS = {
     required: ["orderId"],
     additionalProperties: false,
   },
-} as const satisfies Record<GenieToolName, GenieToolParameters>;
+  update_cart_item: {
+    type: "object",
+    properties: {
+      dishId: { type: "string", minLength: 1, maxLength: 64 },
+      quantity: { type: "integer", minimum: 0, maximum: 10 },
+    },
+    required: ["dishId", "quantity"],
+    additionalProperties: false,
+  },
+  clear_cart: {
+    type: "object",
+    properties: {},
+    additionalProperties: false,
+  },
+} as const satisfies Record<GenieToolSchemaName, GenieToolParameters>;
 
-export const GENIE_TOOL_NAMES = Object.keys(
-  GENIE_TOOL_SCHEMAS,
-) as GenieToolName[];
+export const GENIE_TOOL_NAMES: GenieToolName[] = [
+  ...MCP_TOOL_NAMES,
+  "update_cart_item",
+  "clear_cart",
+];
 
-const GENIE_TOOL_DESCRIPTIONS: Record<GenieToolName, string> = {
+const GENIE_TOOL_DESCRIPTIONS: Record<GenieToolSchemaName, string> = {
   search_restaurants:
     "Search restaurants by text, cuisine, city, price band, rating, ETA, or open status.",
   get_menu: "Get a restaurant's details and full menu.",
@@ -109,6 +129,9 @@ const GENIE_TOOL_DESCRIPTIONS: Record<GenieToolName, string> = {
   track_order: "Track an order's current clock-derived status.",
   cancel_order:
     "Cancel an order while its current status still allows cancellation.",
+  update_cart_item:
+    "Set a cart item's quantity from 0 to 10; 0 removes the item.",
+  clear_cart: "Remove all items from the cart.",
 };
 
 export type GenieToolDefinition = {
@@ -118,7 +141,7 @@ export type GenieToolDefinition = {
 };
 
 export const GENIE_TOOL_DEFINITIONS: GenieToolDefinition[] =
-  MCP_TOOL_NAMES.map((name) => ({
+  GENIE_TOOL_NAMES.map((name) => ({
     name,
     description: GENIE_TOOL_DESCRIPTIONS[name],
     parameters: GENIE_TOOL_SCHEMAS[name],

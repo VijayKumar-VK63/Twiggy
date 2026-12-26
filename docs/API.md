@@ -56,12 +56,14 @@ Returns `{ "restaurant": {...}, "dishes": [...] }` for one restaurant. The resta
 
 All endpoints require `Authorization: Bearer <token>`. A missing or invalid token returns `401 {"error":"unauthorized"}`.
 
-A user has one cart, and every item in it must belong to the same restaurant. Cart items are returned sorted by `dishId`. Items can be added only while the restaurant is open at the current `Asia/Kolkata` time. Neither previewing nor failed placement clears the cart.
+A user has one cart, and every item in it must belong to the same restaurant. Cart items are returned sorted by `dishId`. Items can be added only while the restaurant is open at the current `Asia/Kolkata` time. Increasing an item's quantity reruns the same dish and open-hours checks as adding it; decreasing or removing an item still works after the restaurant closes. Neither previewing nor failed placement clears the cart.
 
 | Operation | Method and path | MCP tool |
 | --- | --- | --- |
 | add to cart | `POST /api/cart/items` | `add_to_cart` |
+| update cart item | `PUT /api/cart/items/:dishId` | `update_cart_item` |
 | view cart | `GET /api/cart` | `view_cart` |
+| clear cart | `DELETE /api/cart` | `clear_cart` |
 | preview order | `POST /api/orders/preview` | `preview_order` |
 | place order | `POST /api/orders` | `place_order` |
 | track order | `GET /api/orders/:id` | `track_order` |
@@ -76,6 +78,10 @@ A user has one cart, and every item in it must belong to the same restaurant. Ca
 - Closed restaurant: `409 {"error":"restaurant closed"}`.
 - Adding a dish that is already in the cart sums the quantities. If the sum exceeds 10, the response is `400 {"error":"quantity: must be at most 10"}` and the cart is unchanged.
 - Success is `200` with the full cart.
+
+`PUT /api/cart/items/:dishId` takes `{"quantity":0}`. `quantity` is a required integer from 0 to 10 and extra fields are rejected. A positive quantity updates the line; `0` removes it. A dish that is not in the user's cart returns `404 {"error":"dish not in cart"}`. Increasing the quantity reapplies the same dish guardrail and restaurant-open checks as adding the dish, returning the same `409` errors; decreasing or removing reaches no open-hours check. Success is `200` with the full cart after the update, including the empty cart shape when the last item is removed.
+
+`DELETE /api/cart` removes every item from the user's cart and returns `200 {"restaurantId":null,"items":[],"total":0}`.
 
 `GET /api/cart` returns the cart:
 
@@ -187,7 +193,9 @@ The server is stateless: there is no MCP session, session id, or resumable strea
 | `search_restaurants` | `q?`, `cuisine?`, `city?`, `priceBand?`, `minRating?`, `maxEta?`, `openOnly?`, `limit?` | `GET /api/restaurants` |
 | `get_menu` | `restaurantId` | `GET /api/restaurants/:id/menu` |
 | `add_to_cart` | `dishId`, `quantity` | `POST /api/cart/items` |
+| `update_cart_item` | `dishId`, `quantity` | `PUT /api/cart/items/:dishId` |
 | `view_cart` | none | `GET /api/cart` |
+| `clear_cart` | none | `DELETE /api/cart` |
 | `preview_order` | none | `POST /api/orders/preview` |
 | `place_order` | `confirmationId`, `acknowledgeHighValue?`, `acknowledgeOverBudget?` | `POST /api/orders` |
 | `track_order` | `orderId` | `GET /api/orders/:id` |
@@ -201,7 +209,7 @@ The server is stateless: there is no MCP session, session id, or resumable strea
 2. Get a token from `POST /api/eval/token` as shown under Test logins above.
 3. Run `npx @modelcontextprotocol/inspector`.
 4. In the Inspector, choose the Streamable HTTP transport, set the URL to `http://localhost:3000/mcp`, and add the header `Authorization: Bearer <token>`.
-5. List tools to see all eight tools. For an end-to-end check, search restaurants, get a menu, add a dish, preview the order, and place it using the returned `confirmationId`.
+5. List tools to see all ten tools. For an end-to-end check, search restaurants, get a menu, add a dish, preview the order, and place it using the returned `confirmationId`.
 
 ## Genie web agent
 
@@ -212,11 +220,16 @@ Open `http://localhost:3000/genie` after starting the API. The page is served lo
 - Missing or invalid bearer token: `401 {"error":"unauthorized"}`.
 - Missing provider configuration: `503 {"error":"genie unavailable: LLM_API_KEY is not set"}`.
 - Invalid body: `400 {"error":"<field>: <reason>"}`.
-- All configured providers failed or timed out: `502 {"error":"genie model unavailable"}`.
+- More than 30 chat turns per minute for the client IP: `429 {"error":"rate limited"}` with `Retry-After`.
+- Another turn is still running for the user: `409 {"error":"a turn is already running; wait for the reply"}`.
+- All configured providers failed: `502 {"error":"genie model unavailable"}`.
+- A turn exceeding the 45-second deadline returns `200` with `"I ran out of time for that request. Please try again."` and places no order.
 
 The body is `{"message":"...","history":[{"role":"user","content":"..."}]}`. `message` is required, non-empty, and at most 2000 characters. `history` is optional, at most 20 items, each with content at most 2000 characters; only `user` and `assistant` roles are forwarded to the model, and other roles are ignored. The response is `{"reply":"...","toolCalls":[{"name":"...","status":200,"summary":"..."}]}`. Trace entries can also carry a short tool error, provider, model, and round number. Trace summaries are short status lines capped at 120 characters and contain no token, key, or raw tool body.
 
-The agent uses the configured OpenAI-compatible chat completions endpoints with `tool_choice: "auto"`, failover on 429/5xx/timeout, a 20-second request timeout per provider attempt, and the eight tool names, descriptions, and JSON input schemas from the MCP tool contract. Provider-specific tool-call metadata such as Gemini `extra_content.google.thought_signature` is preserved in later rounds. Each model turn allows at most six model calls. If the sixth response still asks to call tools, those tools are not executed and the reply is exactly `"I could not finish that in one step. Please try again."` Tool results are sent back to the model as JSON strings truncated to 4000 characters.
+The agent uses the configured OpenAI-compatible chat completions endpoints with `tool_choice: "auto"`, failover on 429/5xx/timeout, a 20-second request timeout per provider attempt, a 45-second turn deadline, and the ten tool names, descriptions, and JSON input schemas from the MCP tool contract. Provider-specific tool-call metadata such as Gemini `extra_content.google.thought_signature` is preserved in later rounds. Each model turn allows at most six model calls. If the sixth response still asks to call tools, those tools are not executed and the reply is exactly `"I could not finish that in one step. Please try again."` Invalid tool JSON or schema input returns `{"error":"invalid tool arguments","issues":[{"path":"...","message":"..."}]}` with at most five issues and messages capped at 120 characters; the server logs one warning with tool name and issue count only. Tool results are sent back to the model as JSON strings capped at 4000 characters: oversized arrays or array-bearing objects keep at most ten items with `total` and `omitted`, and other oversized results become `{"error":"tool result too large","size":...}`.
+
+Before returning, the reply guard scans `₹` amounts in the model reply against the current cart total, line prices, and profile budget. If any amount is not allowed, the reply is replaced with the current cart summary and line quantities, a warning logs the mismatch count only, and the tool traces are unchanged. Each completed turn logs one structured `genie_turn` info line with `userId`, `outcome` (`ok`, `timeout`, `rate_limited`, `model_error`, `turn_busy`, or `invalid`), model `rounds`, `tools` name/status pairs, `provider`, `model`, and `elapsedMs`; message text, tokens, keys, and tool argument values are excluded.
 
 Tools do not duplicate commerce logic: `apps/api/src/mcp/tools.ts` exposes a shared `executeTool` helper that both MCP and Genie use to validate inputs and call the existing Fastify routes through `app.inject`. Guardrails, cart rules, confirmation checks, and order placement stay in the existing routes and `packages/core`.
 

@@ -210,6 +210,8 @@ describe("MCP server", () => {
     const listed = await client.listTools();
     expect(listed.tools.map((tool) => tool.name)).toEqual([
       ...MCP_TOOL_NAMES,
+      "update_cart_item",
+      "clear_cart",
     ]);
   });
 
