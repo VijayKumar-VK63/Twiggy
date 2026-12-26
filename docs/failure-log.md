@@ -135,3 +135,19 @@ Entries are added during development, one per real failure.
 - Fix: moved that one test into describe.skipIf(!hasFixtures), using the same fixture detection as the data tests. No assertion changed.
 - Verified with fixtures hidden: all workspaces pass, with the real-data tests skipped. Verified with fixtures present: all 31 eval tests pass.
 - Status: fixed.
+
+## 2026-12-26 — Stage 8 deployment on Render at fee93c9
+
+- Deployment at fee93c9 on Render.
+- Symptom: the hosted catalog was empty ("Catalog is empty: fixtures are missing") and Genie replied "I could not finish that in one step" after five empty `search_restaurants` calls.
+- Cause: fixtures are not in the repository; Render defaulted to Node 26.15.1; the start command used the watch script.
+- Fix: dataset supplied through Secret Files with `TWIGGY_DATA_DIR`; Node pinned to 22; start command changed to the non-watch script; root redirect added.
+- Status: open until verified on the live URL
+
+## 2026-12-26 — Open risk: zod advisory GHSA-mrhx-c7xc-m3w5
+
+- Advisory: GHSA-mrhx-c7xc-m3w5 (high), zod `<4.6.6`, installed version `3.25.76`.
+- Risk: Zod can exhaust memory while validating oversized constrained collections. Zod parses untrusted input on the MCP and Genie tool paths, so the advisory is treated as possibly reachable from a public request.
+- Current mitigations: `/mcp` and `/api/genie/chat` require a bearer token from a registered or eval-created user, and the request body is capped by Fastify's default `bodyLimit` of `1048576` bytes (1 MiB).
+- Fix: upgrade to `zod@4.6.7`; this is a breaking change.
+- Status: open, deferred past deadline

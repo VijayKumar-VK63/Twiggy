@@ -34,6 +34,10 @@ export function buildApp(
     },
   });
 
+  app.get("/", async (_request, reply) => {
+    return reply.code(302).header("Location", "/genie").send();
+  });
+
   app.get("/health", async () => {
     return { ok: true };
   });

@@ -1,6 +1,6 @@
 # Architecture
 
-## Auth and profile
+## Auth data model
 
 SQLite stores users and tokens:
 
@@ -78,13 +78,40 @@ flowchart LR
 
 The cart add, preview, and place routes are the only callers of `checkDishForProfile` and `isOverBudget`.
 
+The guardrail rules are pure functions in `packages/core/src/guardrails.ts`.
+
+| Profile diet | Allowed dish diets |
+| --- | --- |
+| veg | veg |
+| jain | veg |
+| eggetarian | veg, egg |
+| nonveg | veg, egg, nonveg |
+
+- Jain rule: a `jain` profile can add only `veg` dishes with `jainFriendly` true.
+- Allergen rule: a dish is blocked when its recorded allergens overlap the profile's allergens. An empty allergen list means no allergen is recorded, not that the dish is verified allergen-free.
+- Budget rule: `overBudget` is true when the order total is strictly greater than the user's default budget. Placement then needs `acknowledgeOverBudget: true`.
+- High-value rule: an order over 2000 rupees needs `acknowledgeHighValue: true`, unchanged.
+- Check locations: cart add checks the dish against the current profile. Preview re-checks every cart line against the current profile and reports `overBudget` and `budget`. Placement re-checks every cart line against the current profile and enforces both acknowledgements.
+
+At placement, the checks run in this order:
+
+1. The confirmation exists for this user.
+2. The confirmation is unused.
+3. The confirmation is unexpired.
+4. The cart hash matches the preview confirmation.
+5. The restaurant is open.
+6. Every cart line is allowed by the current profile.
+7. If the total exceeds the current budget, `acknowledgeOverBudget` is true.
+8. If the total exceeds 2000 rupees, `acknowledgeHighValue` is true.
+9. The confirmation is consumed and the order is placed.
+
 ## Confirmation rule
 
 The confirmation id is held in SQLite rather than in the model or client state. `POST /api/orders/preview` generates a random 32-byte base64url id and stores it with the user id, restaurant id, cart hash, total, creation time, expiry five minutes later, and a null `used_at`.
 
 `POST /api/orders` re-checks all of those fields in one SQLite transaction: the confirmation must belong to the user, be unused, be unexpired, match the current cart hash, and have an open restaurant, and an order over 2000 rupees must carry `acknowledgeHighValue: true`. Placement also re-checks every cart line against the user's current profile and requires acknowledgeOverBudget when the total exceeds the user's budget, both before the confirmation is consumed. Only after every check passes does it mark `used_at`, insert the order snapshot, clear the cart, and commit. A failed check rolls back, leaving the confirmation unused and the cart intact.
 
-## MCP server
+## MCP architecture
 
 ```mermaid
 sequenceDiagram
@@ -219,6 +246,13 @@ flowchart LR
   Data -->|seed at boot| Restaurants
   Data -->|seed at boot| Dishes
 ```
+
+## Known risks
+
+- `zod` 3.25.76 is affected by GHSA-mrhx-c7xc-m3w5 (high): "Zod can exhaust memory while validating oversized constrained collections." Vulnerable range: `<4.6.6`. Direct dependency path: `apps/api/package.json` -> `zod`.
+- Zod import from `findstr /s /n "zod" apps\api\src\*.ts apps\api\src\mcp\*.ts apps\api\src\genie\*.ts apps\api\src\routes\*.ts`: `apps/api/src/mcp/tools.ts:3` (`import { z } from "zod";`).
+- Zod call sites in `apps/api/src/mcp/tools.ts` that parse untrusted tool input: line 236 (`searchInput.parse(args)`), line 260 (`menuInput.parse(args)`), line 269 (`addToCartInput.parse(args)`), line 282 (`emptyInput.parse(args)`), line 291 (`emptyInput.parse(args)`), line 300 (`placeOrderInput.parse(args)`), line 319 (`orderIdInput.parse(args)`), line 328 (`orderIdInput.parse(args)`).
+- Reachability from a public request: the advisory's trigger is oversized constrained collections, and zod parses untrusted input on the MCP and Genie tool paths, so treat the advisory as possibly reachable from a public request. Current mitigations: `/mcp` and `/api/genie/chat` require a bearer token from a registered or eval-created user, and the request body is capped by Fastify's default `bodyLimit` of `1048576` bytes (1 MiB). Not done in this stage: the upgrade to `zod@4.6.7`, which is a breaking change, is scheduled after the deadline and is tracked as an open risk in `docs/failure-log.md`.
 
 ## Trade-offs
 
