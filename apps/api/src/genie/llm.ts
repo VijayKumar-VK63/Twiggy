@@ -2,6 +2,22 @@ import type { GenieToolDefinition } from "./toolSchemas.js";
 
 export const GROQ_CHAT_COMPLETIONS_URL =
   "https://api.groq.com/openai/v1/chat/completions";
+export const GEMINI_CHAT_COMPLETIONS_URL =
+  "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+
+export type LlmProviderName = "groq" | "gemini";
+
+export type LlmProviderConfig = {
+  provider: LlmProviderName;
+  apiKey: string;
+  model: string;
+};
+
+export type GenieLlmRound = {
+  message: LlmAssistantMessage;
+  provider: LlmProviderName;
+  model: string;
+};
 
 export type LlmToolCall = {
   id: string;
@@ -10,6 +26,7 @@ export type LlmToolCall = {
     name: string;
     arguments: string;
   };
+  extra_content?: unknown;
 };
 
 export type LlmMessage =
@@ -34,11 +51,18 @@ export type GenieLlm = {
     tools: GenieToolDefinition[],
     toolChoice?: LlmToolChoice,
   ): Promise<LlmAssistantMessage>;
+  completeRound?(
+    messages: LlmMessage[],
+    tools: GenieToolDefinition[],
+    toolChoice?: LlmToolChoice,
+  ): Promise<GenieLlmRound>;
 };
 
 export type GroqLlmConfig = {
   apiKey: string;
   model: string;
+  provider?: LlmProviderName;
+  providers?: LlmProviderConfig[];
 };
 
 export type GroqLlmOptions = {
@@ -69,6 +93,9 @@ function parseToolCall(value: unknown): LlmToolCall {
     id,
     type: "function",
     function: { name: fn.name, arguments: fn.arguments },
+    ...(value.extra_content !== undefined
+      ? { extra_content: value.extra_content }
+      : {}),
   };
 }
 
@@ -110,79 +137,164 @@ function parseAssistantMessage(payload: unknown): LlmAssistantMessage {
   };
 }
 
+class LlmRequestError extends Error {
+  readonly status?: number;
+  readonly timedOut: boolean;
+
+  constructor(message: string, options: { status?: number; timedOut?: boolean } = {}) {
+    super(message);
+    this.name = "LlmRequestError";
+    this.status = options.status;
+    this.timedOut = options.timedOut ?? false;
+  }
+}
+
+function normalizedProviders(config: GroqLlmConfig): LlmProviderConfig[] {
+  if (config.providers && config.providers.length > 0) {
+    return config.providers;
+  }
+  return [
+    {
+      provider: config.provider ?? "groq",
+      apiKey: config.apiKey,
+      model: config.model,
+    },
+  ];
+}
+
+function providerUrl(provider: LlmProviderName): string {
+  return provider === "gemini"
+    ? GEMINI_CHAT_COMPLETIONS_URL
+    : GROQ_CHAT_COMPLETIONS_URL;
+}
+
+function shouldFailOver(error: unknown): boolean {
+  if (error instanceof LlmRequestError) {
+    return (
+      error.timedOut ||
+      error.status === 429 ||
+      (error.status !== undefined && error.status >= 500)
+    );
+  }
+  return error instanceof Error && error.message === "LLM request timed out";
+}
+
+async function requestProvider(
+  provider: LlmProviderConfig,
+  messages: LlmMessage[],
+  tools: GenieToolDefinition[],
+  toolChoice: LlmToolChoice | undefined,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+): Promise<LlmAssistantMessage> {
+  const controller = new AbortController();
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutError = new Error("LLM request timed out");
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+      reject(timeoutError);
+    }, timeoutMs);
+  });
+
+  try {
+    const response = await Promise.race([
+      fetchImpl(providerUrl(provider.provider), {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${provider.apiKey}`,
+        },
+        body: JSON.stringify({
+          model: provider.model,
+          messages,
+          tools: tools.map((tool) => ({
+            type: "function",
+            function: {
+              name: tool.name,
+              description: tool.description,
+              parameters: tool.parameters,
+            },
+          })),
+          tool_choice: toolChoice ?? "auto",
+        }),
+        signal: controller.signal,
+      }),
+      timeout,
+    ]);
+
+    if (response.status !== 200) {
+      throw new LlmRequestError(
+        `LLM request failed with status ${response.status}`,
+        { status: response.status },
+      );
+    }
+
+    const payload = await Promise.race([response.json(), timeout]);
+    return parseAssistantMessage(payload);
+  } catch (error) {
+    if (
+      timedOut ||
+      (error instanceof Error && error.message === timeoutError.message)
+    ) {
+      throw new LlmRequestError("LLM request timed out", { timedOut: true });
+    }
+    if (
+      error instanceof Error &&
+      (error.message.startsWith("LLM request failed with status ") ||
+        error.message === "LLM response was invalid")
+    ) {
+      throw error;
+    }
+    throw new LlmRequestError("LLM request failed");
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 export function createGroqLlm(
   config: GroqLlmConfig,
   options: GroqLlmOptions = {},
 ): GenieLlm {
   const fetchImpl = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? 20000;
+  const providers = normalizedProviders(config);
+
+  async function completeRound(
+    messages: LlmMessage[],
+    tools: GenieToolDefinition[],
+    toolChoice?: LlmToolChoice,
+  ): Promise<GenieLlmRound> {
+    let lastError: unknown = new LlmRequestError("LLM request failed");
+    for (const provider of providers) {
+      try {
+        const message = await requestProvider(
+          provider,
+          messages,
+          tools,
+          toolChoice,
+          fetchImpl,
+          timeoutMs,
+        );
+        return { message, provider: provider.provider, model: provider.model };
+      } catch (error) {
+        lastError = error;
+        if (shouldFailOver(error)) continue;
+        throw error;
+      }
+    }
+    throw lastError;
+  }
 
   return {
+    completeRound,
     async complete(messages, tools, toolChoice) {
-      const controller = new AbortController();
-      let timedOut = false;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const timeoutError = new Error("LLM request timed out");
-      const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          timedOut = true;
-          controller.abort();
-          reject(timeoutError);
-        }, timeoutMs);
-      });
-
-      try {
-        const response = await Promise.race([
-          fetchImpl(GROQ_CHAT_COMPLETIONS_URL, {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              authorization: `Bearer ${config.apiKey}`,
-            },
-            body: JSON.stringify({
-              model: config.model,
-              messages,
-              tools: tools.map((tool) => ({
-                type: "function",
-                function: {
-                  name: tool.name,
-                  description: tool.description,
-                  parameters: tool.parameters,
-                },
-              })),
-              tool_choice: toolChoice ?? "auto",
-            }),
-            signal: controller.signal,
-          }),
-          timeout,
-        ]);
-
-        if (response.status !== 200) {
-          throw new Error(`LLM request failed with status ${response.status}`);
-        }
-
-        const payload = await Promise.race([response.json(), timeout]);
-        return parseAssistantMessage(payload);
-      } catch (error) {
-        if (
-          timedOut ||
-          (error instanceof Error && error.message === timeoutError.message)
-        ) {
-          throw new Error("LLM request timed out");
-        }
-        if (
-          error instanceof Error &&
-          (error.message.startsWith("LLM request failed with status ") ||
-            error.message === "LLM response was invalid")
-        ) {
-          throw error;
-        }
-        throw new Error("LLM request failed");
-      } finally {
-        if (timer !== undefined) {
-          clearTimeout(timer);
-        }
-      }
+      const round = await completeRound(messages, tools, toolChoice);
+      return round.message;
     },
   };
 }

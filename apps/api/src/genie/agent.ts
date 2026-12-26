@@ -54,11 +54,22 @@ export type GenieToolTrace = {
   name: string;
   status: number;
   summary: string;
+  error?: string;
+  provider?: string;
+  model?: string;
+  round?: number;
+};
+
+export type GenieRoundTrace = {
+  round: number;
+  provider: string;
+  model: string;
 };
 
 export type GenieTurnResult = {
   reply: string;
   toolCalls: GenieToolTrace[];
+  rounds?: GenieRoundTrace[];
 };
 
 export type GenieLlmCallable =
@@ -77,15 +88,37 @@ function isKnownToolName(name: string): name is GenieToolName {
   return GENIE_TOOL_NAMES.includes(name as GenieToolName);
 }
 
-function callLlm(
+type LlmCallResult = {
+  assistant: LlmAssistantMessage;
+  provider?: string;
+  model?: string;
+};
+
+async function callLlm(
   llm: GenieLlmCallable,
   messages: LlmMessage[],
   toolChoice: LlmToolChoice,
-): Promise<LlmAssistantMessage> {
+): Promise<LlmCallResult> {
   if (typeof llm === "function") {
-    return llm(messages, GENIE_TOOL_DEFINITIONS, toolChoice);
+    return {
+      assistant: await llm(messages, GENIE_TOOL_DEFINITIONS, toolChoice),
+    };
   }
-  return llm.complete(messages, GENIE_TOOL_DEFINITIONS, toolChoice);
+  if (llm.completeRound) {
+    const round = await llm.completeRound(
+      messages,
+      GENIE_TOOL_DEFINITIONS,
+      toolChoice,
+    );
+    return {
+      assistant: round.message,
+      provider: round.provider,
+      model: round.model,
+    };
+  }
+  return {
+    assistant: await llm.complete(messages, GENIE_TOOL_DEFINITIONS, toolChoice),
+  };
 }
 
 function serializeToolResult(result: ToolExecution): string {
@@ -96,11 +129,36 @@ function serializeToolResult(result: ToolExecution): string {
     : serialized;
 }
 
-function traceSummary(name: string, status: number): string {
-  return `${name} ${status >= 200 && status < 300 ? "ok" : "failed"} (${status})`.slice(
-    0,
-    120,
-  );
+function toolErrorText(result: ToolExecution): string | undefined {
+  if (
+    typeof result.body === "object" &&
+    result.body !== null &&
+    "error" in result.body &&
+    typeof (result.body as { error?: unknown }).error === "string"
+  ) {
+    return (result.body as { error: string }).error;
+  }
+  return undefined;
+}
+
+function traceSummary(
+  name: string,
+  status: number,
+  options: {
+    error?: string;
+    provider?: string;
+    model?: string;
+  } = {},
+): string {
+  const outcome = status >= 200 && status < 300 ? "ok" : "failed";
+  let base = `${name} ${outcome} (${status})`;
+  if (options.error) {
+    base += `: ${options.error}`;
+  }
+  if (options.provider && options.model) {
+    base += ` [${options.provider}/${options.model}]`;
+  }
+  return base.slice(0, 120);
 }
 
 function parseArguments(call: LlmToolCall): unknown | undefined {
@@ -137,6 +195,9 @@ async function executeOneToolCall({
   latestMessage,
   clock,
   call,
+  round,
+  provider,
+  model,
 }: {
   app: FastifyInstance;
   token: string;
@@ -144,9 +205,17 @@ async function executeOneToolCall({
   latestMessage: string;
   clock: () => Date;
   call: LlmToolCall;
+  round?: number;
+  provider?: string;
+  model?: string;
 }): Promise<{ result: ToolExecution; trace: GenieToolTrace }> {
   const name = call.function.name;
   const traceName = isKnownToolName(name) ? name : "unknown_tool";
+  const traceMeta = {
+    ...(provider ? { provider } : {}),
+    ...(model ? { model } : {}),
+    ...(round !== undefined ? { round } : {}),
+  };
 
   if (name === "place_order") {
     const args = parseArguments(call);
@@ -158,12 +227,19 @@ async function executeOneToolCall({
         status: 400,
         body: { ...PLACE_ORDER_GATE_ERROR },
       };
+      const error = toolErrorText(result);
       return {
         result,
         trace: {
           name: traceName,
           status: result.status,
-          summary: traceSummary(traceName, result.status),
+          summary: traceSummary(traceName, result.status, {
+            error,
+            provider,
+            model,
+          }),
+          ...(error ? { error } : {}),
+          ...traceMeta,
         },
       };
     }
@@ -208,12 +284,19 @@ async function executeOneToolCall({
     }
   }
 
+  const error = toolErrorText(result);
   return {
     result,
     trace: {
       name: traceName,
       status: result.status,
-      summary: traceSummary(traceName, result.status),
+      summary: traceSummary(traceName, result.status, {
+        error,
+        provider,
+        model,
+      }),
+      ...(error ? { error } : {}),
+      ...traceMeta,
     },
   };
 }
@@ -258,6 +341,7 @@ export async function runTurn({
   ];
 
   const traces: GenieToolTrace[] = [];
+  const rounds: GenieRoundTrace[] = [];
 
   for (let round = 0; round < GENIE_MAX_ROUNDS; round += 1) {
     const forcedPlaceOrder = round === 0 && liveYesPreview !== null;
@@ -265,15 +349,23 @@ export async function runTurn({
       ? FORCE_PLACE_ORDER_TOOL_CHOICE
       : AUTO_TOOL_CHOICE;
     let assistant: LlmAssistantMessage;
+    let provider: string | undefined;
+    let model: string | undefined;
     try {
-      assistant = await callLlm(llm, messages, toolChoice);
+      const result = await callLlm(llm, messages, toolChoice);
+      assistant = result.assistant;
+      provider = result.provider;
+      model = result.model;
+      if (provider && model) {
+        rounds.push({ round, provider, model });
+      }
     } catch (error) {
       if (
         forcedPlaceOrder &&
         error instanceof Error &&
         error.message === "LLM request failed with status 400"
       ) {
-        return { reply: PLACE_ORDER_RETRY_REPLY, toolCalls: traces };
+        return { reply: PLACE_ORDER_RETRY_REPLY, toolCalls: traces, rounds };
       }
       throw error;
     }
@@ -302,6 +394,7 @@ export async function runTurn({
       return {
         reply: assistant.content ?? "",
         toolCalls: traces,
+        rounds,
       };
     }
 
@@ -323,6 +416,9 @@ export async function runTurn({
         latestMessage: message,
         clock,
         call,
+        round,
+        provider,
+        model,
       });
       traces.push(trace);
       messages.push({
@@ -333,5 +429,5 @@ export async function runTurn({
     }
   }
 
-  return { reply: GENIE_STOP_REPLY, toolCalls: traces };
+  return { reply: GENIE_STOP_REPLY, toolCalls: traces, rounds };
 }
