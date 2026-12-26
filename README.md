@@ -13,7 +13,7 @@ Twiggy Genie is a food ordering MCP server and web agent (Genie) built for the T
 | 4 | Guardrail engine | Done |
 | 5 | MCP server and confirmation | Done |
 | 6 | Genie agent | Done |
-| 7 | Evals | In progress |
+| 7 | Evals | Done |
 | 8 | Hardening and deployment | Not started |
 
 ## Setup
