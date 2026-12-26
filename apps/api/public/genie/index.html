@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Twiggy Genie</title>
+    <link rel="stylesheet" href="/genie/style.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">TG</span>
+        <div>
+          <h1>Twiggy Genie</h1>
+          <p class="tagline">Food ordering assistant with server-enforced guardrails</p>
+        </div>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="panel setup-panel" aria-labelledby="setup-title">
+        <h2 id="setup-title">Connect</h2>
+        <p id="auth-status" class="status" role="status">
+          Start a demo or connect with your token.
+        </p>
+
+        <button id="start-demo" class="button primary" type="button">
+          Start demo
+        </button>
+
+        <form id="token-form" class="token-form">
+          <label for="token-input">Or paste a token</label>
+          <div class="input-row">
+            <input
+              id="token-input"
+              name="token"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Bearer token"
+            />
+            <button id="connect-button" class="button" type="submit">
+              Connect
+            </button>
+          </div>
+        </form>
+
+        <div id="profile-card" class="profile-card" hidden>
+          <h3>Your profile</h3>
+          <dl class="profile-grid">
+            <dt>Diet</dt>
+            <dd id="profile-diet">—</dd>
+            <dt>City</dt>
+            <dd id="profile-city">—</dd>
+            <dt>Budget</dt>
+            <dd id="profile-budget">—</dd>
+            <dt>Allergens</dt>
+            <dd id="profile-allergens">—</dd>
+          </dl>
+          <button id="disconnect-button" class="button subtle" type="button">
+            Disconnect
+          </button>
+        </div>
+      </section>
+
+      <section class="panel chat-panel" aria-labelledby="chat-title">
+        <h2 id="chat-title">Chat with Genie</h2>
+        <p id="chat-status" class="status" role="status">
+          Start demo or connect a token to chat.
+        </p>
+
+        <div
+          id="messages"
+          class="messages"
+          role="log"
+          aria-live="polite"
+          aria-label="Conversation"
+        ></div>
+
+        <details id="trace-panel" class="trace-panel" hidden>
+          <summary>Activity</summary>
+          <ol id="trace-list" class="trace-list"></ol>
+        </details>
+
+        <form id="chat-form" class="chat-form">
+          <label class="sr-only" for="message-input">Message</label>
+          <textarea
+            id="message-input"
+            name="message"
+            rows="2"
+            maxlength="2000"
+            placeholder="Ask Genie for a dish..."
+            disabled
+          ></textarea>
+          <button id="send-button" class="button primary" type="submit" disabled>
+            Send
+          </button>
+        </form>
+      </section>
+
+      <aside class="panel cart-panel" aria-labelledby="cart-title">
+        <h2 id="cart-title">Cart</h2>
+        <p id="cart-status" class="status" role="status"></p>
+        <ul id="cart-items" class="cart-items">
+          <li class="empty">Cart is empty.</li>
+        </ul>
+        <p class="cart-total">
+          Total <strong id="cart-total">₹0</strong>
+        </p>
+      </aside>
+    </main>
+
+    <script type="module" src="/genie/app.js"></script>
+  </body>
+</html>

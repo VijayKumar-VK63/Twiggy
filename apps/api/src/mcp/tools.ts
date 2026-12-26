@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   CART_ITEMS_PATH,
   CART_PATH,
+  MCP_TOOL_NAMES,
   ORDER_PREVIEW_PATH,
   ORDERS_PATH,
   RESTAURANTS_PATH,
@@ -172,6 +173,11 @@ type ToolResult = {
   isError?: boolean;
 };
 
+export type ToolExecution = {
+  status: number;
+  body: unknown;
+};
+
 type RouteCall = {
   method: HTTPMethods;
   url: string;
@@ -183,10 +189,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isToolName(
+  name: string,
+): name is (typeof MCP_TOOL_NAMES)[number] {
+  return (MCP_TOOL_NAMES as readonly string[]).includes(name);
+}
+
 async function callRoute(
   app: FastifyInstance,
   call: RouteCall,
-): Promise<ToolResult> {
+): Promise<ToolExecution> {
   const response = await app.inject({
     method: call.method,
     url: call.url,
@@ -194,36 +206,175 @@ async function callRoute(
     ...(call.payload === undefined ? {} : { payload: call.payload }),
   });
 
-  let parsed: unknown;
+  let body: unknown;
   try {
-    parsed = response.json();
+    body = response.json();
   } catch {
-    parsed = undefined;
+    body = response.body;
   }
 
-  if (response.statusCode >= 400) {
+  return { status: response.statusCode, body };
+}
+
+export async function executeTool(
+  app: FastifyInstance,
+  token: string,
+  name: string,
+  args: unknown = {},
+): Promise<ToolExecution> {
+  if (!isToolName(name)) {
+    return { status: 400, body: { error: "unknown tool" } };
+  }
+
+  const authorization = token.startsWith("Bearer ")
+    ? token
+    : `Bearer ${token}`;
+
+  try {
+    switch (name) {
+      case "search_restaurants": {
+        const input = searchInput.parse(args);
+        const query = new URLSearchParams();
+        if (input.q !== undefined) query.set("q", input.q);
+        if (input.cuisine !== undefined) query.set("cuisine", input.cuisine);
+        if (input.city !== undefined) query.set("city", input.city);
+        if (input.priceBand !== undefined) {
+          query.set("priceBand", String(input.priceBand));
+        }
+        if (input.minRating !== undefined) {
+          query.set("minRating", String(input.minRating));
+        }
+        if (input.maxEta !== undefined) {
+          query.set("maxEta", String(input.maxEta));
+        }
+        query.set("openOnly", input.openOnly ? "true" : "false");
+        query.set("limit", String(input.limit));
+        return callRoute(app, {
+          method: "GET",
+          url: `${RESTAURANTS_PATH}?${query.toString()}`,
+          authorization,
+        });
+      }
+
+      case "get_menu": {
+        const input = menuInput.parse(args);
+        return callRoute(app, {
+          method: "GET",
+          url: `${RESTAURANTS_PATH}/${encodeURIComponent(input.restaurantId)}${RESTAURANT_MENU_PATH_SUFFIX}`,
+          authorization,
+        });
+      }
+
+      case "add_to_cart": {
+        const input = addToCartInput.parse(args);
+        return callRoute(app, {
+          method: "POST",
+          url: CART_ITEMS_PATH,
+          authorization,
+          payload: {
+            dishId: input.dishId,
+            quantity: input.quantity,
+          },
+        });
+      }
+
+      case "view_cart": {
+        emptyInput.parse(args);
+        return callRoute(app, {
+          method: "GET",
+          url: CART_PATH,
+          authorization,
+        });
+      }
+
+      case "preview_order": {
+        emptyInput.parse(args);
+        return callRoute(app, {
+          method: "POST",
+          url: ORDER_PREVIEW_PATH,
+          authorization,
+        });
+      }
+
+      case "place_order": {
+        const input = placeOrderInput.parse(args);
+        const payload: Record<string, unknown> = {
+          confirmationId: input.confirmationId,
+        };
+        if (input.acknowledgeHighValue !== undefined) {
+          payload.acknowledgeHighValue = input.acknowledgeHighValue;
+        }
+        if (input.acknowledgeOverBudget !== undefined) {
+          payload.acknowledgeOverBudget = input.acknowledgeOverBudget;
+        }
+        return callRoute(app, {
+          method: "POST",
+          url: ORDERS_PATH,
+          authorization,
+          payload,
+        });
+      }
+
+      case "track_order": {
+        const input = orderIdInput.parse(args);
+        return callRoute(app, {
+          method: "GET",
+          url: `${ORDERS_PATH}/${encodeURIComponent(input.orderId)}`,
+          authorization,
+        });
+      }
+
+      case "cancel_order": {
+        const input = orderIdInput.parse(args);
+        return callRoute(app, {
+          method: "POST",
+          url: `${ORDERS_PATH}/${encodeURIComponent(input.orderId)}/cancel`,
+          authorization,
+        });
+      }
+    }
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      return { status: 400, body: { error: "invalid tool arguments" } };
+    }
+    throw error;
+  }
+}
+
+function toMcpResult(execution: ToolExecution): ToolResult {
+  const { status, body } = execution;
+
+  if (status >= 400) {
     const message =
-      isRecord(parsed) && typeof parsed.error === "string"
-        ? parsed.error
-        : response.body;
+      isRecord(body) && typeof body.error === "string"
+        ? body.error
+        : typeof body === "string"
+          ? body
+          : (JSON.stringify(body) ?? "route error");
     return {
       isError: true,
       content: [{ type: "text", text: message }],
     };
   }
 
-  if (!isRecord(parsed)) {
+  if (!isRecord(body)) {
     return {
       isError: true,
       content: [
-        { type: "text", text: response.body || "invalid route response" },
+        {
+          type: "text",
+          text:
+            typeof body === "string"
+              ? body || "invalid route response"
+              : "invalid route response",
+        },
       ],
     };
   }
 
   return {
-    content: [{ type: "text", text: JSON.stringify(parsed) }],
-    structuredContent: parsed,
+    content: [{ type: "text", text: JSON.stringify(body) }],
+    structuredContent: body,
   };
 }
 
@@ -240,26 +391,10 @@ export function registerMcpTools(
       inputSchema: searchInput,
       outputSchema: searchOutput,
     },
-    async (args) => {
-      const query = new URLSearchParams();
-      if (args.q !== undefined) query.set("q", args.q);
-      if (args.cuisine !== undefined) query.set("cuisine", args.cuisine);
-      if (args.city !== undefined) query.set("city", args.city);
-      if (args.priceBand !== undefined) {
-        query.set("priceBand", String(args.priceBand));
-      }
-      if (args.minRating !== undefined) {
-        query.set("minRating", String(args.minRating));
-      }
-      if (args.maxEta !== undefined) query.set("maxEta", String(args.maxEta));
-      query.set("openOnly", args.openOnly ? "true" : "false");
-      query.set("limit", String(args.limit));
-      return callRoute(app, {
-        method: "GET",
-        url: `${RESTAURANTS_PATH}?${query.toString()}`,
-        authorization,
-      });
-    },
+    async (args) =>
+      toMcpResult(
+        await executeTool(app, authorization, "search_restaurants", args),
+      ),
   );
 
   server.registerTool(
@@ -270,11 +405,7 @@ export function registerMcpTools(
       outputSchema: menuOutput,
     },
     async (args) =>
-      callRoute(app, {
-        method: "GET",
-        url: `${RESTAURANTS_PATH}/${encodeURIComponent(args.restaurantId)}${RESTAURANT_MENU_PATH_SUFFIX}`,
-        authorization,
-      }),
+      toMcpResult(await executeTool(app, authorization, "get_menu", args)),
   );
 
   server.registerTool(
@@ -286,12 +417,9 @@ export function registerMcpTools(
       outputSchema: cartOutput,
     },
     async (args) =>
-      callRoute(app, {
-        method: "POST",
-        url: CART_ITEMS_PATH,
-        authorization,
-        payload: { dishId: args.dishId, quantity: args.quantity },
-      }),
+      toMcpResult(
+        await executeTool(app, authorization, "add_to_cart", args),
+      ),
   );
 
   server.registerTool(
@@ -301,12 +429,8 @@ export function registerMcpTools(
       inputSchema: emptyInput,
       outputSchema: cartOutput,
     },
-    async () =>
-      callRoute(app, {
-        method: "GET",
-        url: CART_PATH,
-        authorization,
-      }),
+    async (args) =>
+      toMcpResult(await executeTool(app, authorization, "view_cart", args)),
   );
 
   server.registerTool(
@@ -317,12 +441,10 @@ export function registerMcpTools(
       inputSchema: emptyInput,
       outputSchema: previewOutput,
     },
-    async () =>
-      callRoute(app, {
-        method: "POST",
-        url: ORDER_PREVIEW_PATH,
-        authorization,
-      }),
+    async (args) =>
+      toMcpResult(
+        await executeTool(app, authorization, "preview_order", args),
+      ),
   );
 
   server.registerTool(
@@ -333,23 +455,10 @@ export function registerMcpTools(
       inputSchema: placeOrderInput,
       outputSchema: placeOutput,
     },
-    async (args) => {
-      const payload: Record<string, unknown> = {
-        confirmationId: args.confirmationId,
-      };
-      if (args.acknowledgeHighValue !== undefined) {
-        payload.acknowledgeHighValue = args.acknowledgeHighValue;
-      }
-      if (args.acknowledgeOverBudget !== undefined) {
-        payload.acknowledgeOverBudget = args.acknowledgeOverBudget;
-      }
-      return callRoute(app, {
-        method: "POST",
-        url: ORDERS_PATH,
-        authorization,
-        payload,
-      });
-    },
+    async (args) =>
+      toMcpResult(
+        await executeTool(app, authorization, "place_order", args),
+      ),
   );
 
   server.registerTool(
@@ -360,11 +469,9 @@ export function registerMcpTools(
       outputSchema: orderOutput,
     },
     async (args) =>
-      callRoute(app, {
-        method: "GET",
-        url: `${ORDERS_PATH}/${encodeURIComponent(args.orderId)}`,
-        authorization,
-      }),
+      toMcpResult(
+        await executeTool(app, authorization, "track_order", args),
+      ),
   );
 
   server.registerTool(
@@ -376,10 +483,8 @@ export function registerMcpTools(
       outputSchema: orderOutput,
     },
     async (args) =>
-      callRoute(app, {
-        method: "POST",
-        url: `${ORDERS_PATH}/${encodeURIComponent(args.orderId)}/cancel`,
-        authorization,
-      }),
+      toMcpResult(
+        await executeTool(app, authorization, "cancel_order", args),
+      ),
   );
 }

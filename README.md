@@ -11,8 +11,8 @@ Twiggy Genie is a food ordering MCP server and web agent (Genie) built for the T
 | 2 | Auth, profile, eval token | Done |
 | 3 | Commerce API | Done |
 | 4 | Guardrail engine | Done |
-| 5 | MCP server and confirmation | In progress |
-| 6 | Genie agent | Not started |
+| 5 | MCP server and confirmation | Done |
+| 6 | Genie agent | Done |
 | 7 | Evals | Not started |
 | 8 | Hardening and deployment | Not started |
 
@@ -25,10 +25,11 @@ Search and menus need the dataset in packages/data/fixtures/ locally. CI runs wi
 
 ## Environment variables
 
-- `LLM_PROVIDER`: Selects the LLM provider used by the agent.
-- `LLM_API_KEY`: API key for the configured LLM provider.
+- `LLM_PROVIDER`: Set to `groq`. This is the only provider the Genie agent supports.
+- `LLM_API_KEY`: API key for Groq.
+- `LLM_MODEL`: Optional Groq model id. Defaults to `openai/gpt-oss-120b`.
 
-Real values go in a local `.env` file, which is not committed. LLM_PROVIDER and LLM_API_KEY are used from Stage 6; the API does not read them yet.
+Real values go in a local `.env` file, which is not committed. The API loads the repository-root `.env` at startup when present. Without `LLM_PROVIDER=groq` and `LLM_API_KEY`, the Genie chat route returns `503 {"error":"genie unavailable: LLM_API_KEY is not set"}`.
 
 ## Tests
 
@@ -265,6 +266,31 @@ The server is stateless: there is no MCP session, session id, or resumable strea
 4. In the Inspector, choose the Streamable HTTP transport, set the URL to `http://localhost:3000/mcp`, and add the header `Authorization: Bearer <token>`.
 5. List tools to see all eight tools. For an end-to-end check, search restaurants, get a menu, add a dish, preview the order, and place it using the returned `confirmationId`.
 
+## Genie web agent
+
+Open `http://localhost:3000/genie` after starting the API. The page is served locally from `apps/api/public/genie/` with no CDN, framework, or added dependency. **Start demo** creates a `veg`, no-allergen, Bengaluru, budget `600` eval-token user and stores the token only in `sessionStorage`. A token from signup, login, or the eval-token endpoint can also be pasted. The client shows the profile and cart, keeps the last 20 user/assistant messages as chat history, and refreshes `GET /api/cart` after every reply. All server-derived text is rendered with `textContent`.
+
+`POST /api/genie/chat` requires `Authorization: Bearer <token>`.
+
+- Missing or invalid bearer token: `401 {"error":"unauthorized"}`.
+- Missing Groq configuration: `503 {"error":"genie unavailable: LLM_API_KEY is not set"}`.
+- Invalid body: `400 {"error":"<field>: <reason>"}`.
+- Model failure or timeout: `502 {"error":"genie model unavailable"}`.
+
+The body is `{"message":"...","history":[{"role":"user","content":"..."}]}`. `message` is required, non-empty, and at most 2000 characters. `history` is optional, at most 20 items, each with content at most 2000 characters; only `user` and `assistant` roles are forwarded to the model, and other roles are ignored. The response is `{"reply":"...","toolCalls":[{"name":"...","status":200,"summary":"..."}]}`. Trace summaries are short status lines capped at 120 characters and contain no token, key, or raw tool body.
+
+The agent uses Groq's OpenAI-compatible chat completions endpoint with `tool_choice: "auto"`, a 20-second request timeout, and the eight tool names, descriptions, and JSON input schemas from the MCP tool contract. Each model turn allows at most six model calls. If the sixth response still asks to call tools, those tools are not executed and the reply is exactly `"I could not finish that in one step. Please try again."` Tool results are sent back to the model as JSON strings truncated to 4000 characters.
+
+Tools do not duplicate commerce logic: `apps/api/src/mcp/tools.ts` exposes a shared `executeTool` helper that both MCP and Genie use to validate inputs and call the existing Fastify routes through `app.inject`. Guardrails, cart rules, confirmation checks, and order placement stay in the existing routes and `packages/core`.
+
+Genie keeps a short-lived preview gate in process memory, keyed by user id. `preview_order` success stores the returned `confirmationId` and `expiresAt`. A `place_order` tool call is sent to the route only when all three conditions hold:
+
+1. The latest user message starts with an explicit yes (`yes`, `y`, `confirm`, `place it`, `place the order`, or `go ahead`, case-insensitive).
+2. The user has a live, unexpired preview created in this process.
+3. The supplied `confirmationId` exactly matches the stored preview id.
+
+If any condition fails, the route is not called and the model receives `{"error":"place_order needs a preview and an explicit yes in this turn"}`. The stored preview is cleared after a successful `201` placement, after any placement error, or when a gate fails.
+
 ## Guardrails
 
 The guardrail rules are pure functions in `packages/core/src/guardrails.ts`.
@@ -323,6 +349,13 @@ To be added after the Stage 7 eval run.
 - The MCP endpoint is stateless: every request creates a fresh server and transport, with no session, stream resumption, or server-initiated notifications.
 - MCP uses the same bearer token header as the HTTP API; there is no MCP OAuth flow.
 - MCP tools call the existing HTTP routes through `app.inject`, so they inherit the API's guardrails and limitations.
+- Genie's preview gate is an in-memory Map per API process. It is lost on restart and is not shared across multiple processes or instances.
+- Live chat needs network access to Groq and a valid `LLM_API_KEY`; the model can be slow, unavailable, or word replies imperfectly, although deterministic route checks and the preview gate still enforce the hard rules.
+- On a yes turn with a live preview, the agent forces `place_order` as the named tool choice and uses the remembered `confirmationId`. If Groq rejects that named tool choice with a 400, the turn replies `I could not place the order. Please ask again.`, does not fall back to auto, and places no order.
+- Genie places an order only when the whole message is a plain confirmation, such as yes, confirm, or go ahead. Anything else, including yes with extra instructions, does not place an order.
+- On a plain yes with a live preview, the server issues place_order itself, using the stored confirmationId, if the model does not. The model cannot choose a different confirmationId.
+- Chat history is client-supplied and limited to the last 20 messages; the server does not persist conversations, traces, or an audit log of model turns.
+- The agent makes at most six model calls per turn and does not stream responses, so a long tool chain stops with the retry message instead of continuing indefinitely.
 
 ## AI usage log
 
@@ -340,3 +373,5 @@ To be added after the Stage 7 eval run.
 | 25 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Stage 4: guardrail engine | Diet, Jain, allergen, and budget rules in core; enforced at cart add, preview, and place; trap tests; real-data count test | Four existing order tests given acknowledgeOverBudget or budget fields because totals exceeded the 600 default budget; no expected values changed |
 | 25 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Stage 4 verified | Commit a6ebd38 accepted; Stage 4 complete | None |
 | 25 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Stage 5: MCP server | Stateless auth-gated `/mcp`, eight zod-validated tools via `app.inject`, SDK client tests, Inspector and 401 live checks, README and architecture docs | Guardrail test uses the existing route error string `dish not allowed: veg profile cannot order nonveg dish` instead of the summarized `dish not allowed: diet`; no route behavior changed |
+| 25 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Stage 5 commit c5d35a0 verified green on CI | MCP server, eight tools, bearer auth, confirmation-gated place_order | Tool-name assertion corrected to the agreed guardrail message; no route changes |
+| 25 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Stage 6: Genie web chat and agent | Groq client, six-call agent, preview gate, shared tool execution, static Genie page, 14 Stage 6 tests, README and architecture docs; full 190-test suite and live Chrome preview/place flow passed | Live Groq 429 during a long tool chain was handled by pacing and a stronger preview prompt; only a safe error reason is logged. No existing route behavior changed |

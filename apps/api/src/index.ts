@@ -1,9 +1,19 @@
+import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadDataset } from "@twiggy/data";
 import { buildApp } from "./app.js";
 import { seedCatalog } from "./catalog.js";
 import { openDb } from "./db.js";
+
+const rootEnvPath = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  "../../../.env",
+);
+const envPath = existsSync(rootEnvPath) ? rootEnvPath : ".env";
+if (existsSync(envPath)) {
+  process.loadEnvFile(envPath);
+}
 
 const db = openDb();
 const app = buildApp(db, { logger: true });

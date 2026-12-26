@@ -115,6 +115,53 @@ The `/mcp` route authenticates in an `onRequest` hook before body parsing, then 
 
 Each tool maps to one existing route and calls it with `app.inject`, forwarding the request's bearer header. Route status 400 or higher becomes a tool result with `isError: true` and the route's error string as text; success becomes `structuredContent` plus a JSON text copy. The MCP layer has no direct SQLite access and adds no guardrail logic of its own.
 
+## Genie agent
+
+```mermaid
+sequenceDiagram
+  participant Browser as Genie browser UI
+  participant Route as POST /api/genie/chat
+  participant Agent as runTurn agent
+  participant LLM as Groq chat completions
+  participant Tool as executeTool
+  participant API as Existing Fastify route
+  participant DB as SQLite
+
+  Browser->>Route: message, last 20 history items, Bearer token
+  Route->>Route: bearer auth, Groq config, body validation
+  alt missing auth, config, or valid body
+    Route-->>Browser: 401, 503, or 400
+  else ready
+    Route->>Agent: runTurn(user, message, history)
+    loop at most six model calls
+      Agent->>LLM: system prompt, messages, eight tool definitions
+      alt model returns tool calls
+        LLM-->>Agent: assistant tool_calls
+        Agent->>Tool: tool name and JSON arguments
+        Tool->>API: app.inject with bearer header
+        API->>DB: existing route logic
+        DB-->>API: rows or write result
+        API-->>Tool: HTTP status and JSON body
+        Tool-->>Agent: status and body
+        Agent->>Agent: update preview memory or gate place_order
+        Agent->>Agent: append tool result JSON, capped at 4000 chars
+      else model returns final answer
+        LLM-->>Agent: assistant content
+        Agent-->>Route: reply and trace summaries
+      end
+    end
+    Route-->>Browser: reply and toolCalls traces
+  end
+```
+
+The browser frontend is static files under `apps/api/public/genie/`, served by `routes/genie.ts` without an external dependency or CDN. It keeps the bearer token only in `sessionStorage`, sends at most the last 20 user/assistant messages as history, renders all server-derived text with `textContent`, and reloads `GET /api/cart` after every reply.
+
+`POST /api/genie/chat` authenticates first, reads Groq configuration second, and checks body validation third, using `attachValidation` so those errors are ordered correctly. The LLM client uses Groq's OpenAI-compatible `/openai/v1/chat/completions` endpoint with `tool_choice: "auto"` and a 20-second timeout. The model and tool schemas are hand-written JSON, keeping the hand-written MCP zod input schemas as the source of truth for validation and avoiding an extra schema-conversion dependency.
+
+The MCP and Genie paths share `executeTool` in `apps/api/src/mcp/tools.ts`. It validates arguments with the existing MCP zod schemas, calls the existing Fastify routes with `app.inject`, and returns the parsed status and body. Thus the agent has no direct SQLite access and cannot bypass cart, guardrail, confirmation, or order rules. Tool results sent to the model are JSON strings truncated to 4000 characters; trace entries contain only a tool name, status, and short summary capped at 120 characters.
+
+Preview gating for `place_order` is separate from the SQLite confirmation. When `preview_order` succeeds, the agent stores the confirmation id and expiry in an in-memory `Map` keyed by user id. Before calling the route for `place_order`, it requires an explicit latest-message yes, a live preview for that user, and an exact confirmation id match. A failed gate returns `place_order needs a preview and an explicit yes in this turn` to the model without calling the route. Successful placement, placement errors, and gate failures clear that user's preview entry. The loop stops before a seventh model call; if the sixth response still requests tools, those tools are not executed and the reply is the fixed retry message.
+
 ## Diagram
 
 ```mermaid
@@ -166,3 +213,6 @@ flowchart LR
 - The confirmation is a database record, so a model cannot forge or replay it.
 - Rules live in a pure core module so they are tested without HTTP and reused by the MCP tools in Stage 5.
 - MCP tools call the existing routes through `app.inject`, so every route check is reused without duplicating rules or opening a real network socket.
+- Genie previews live in an in-memory per-user Map instead of duplicating the SQLite confirmation table, keeping the model gate lightweight but process-local and lost on restart.
+- Genie tool JSON schemas are hand-written and match the MCP zod validation schemas, avoiding a schema-conversion dependency at the cost of keeping the two definitions in sync.
+- The yes gate is a full-message match, and the server may issue `place_order` on a plain yes, so the model cannot place an order with a different ID or with extra instructions attached.
