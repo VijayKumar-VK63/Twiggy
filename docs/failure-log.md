@@ -127,3 +127,11 @@ Entries are added during development, one per real failure.
 - Trace/database evidence: `results.json` records 1 turn, `gemini/gemini-3.5-flash-lite`, with 0 orders and no `place_order` or `add_to_cart` traces; V6 failure. Final reply: `]}`
 - Likely cause: Malformed model output; no tool call occurred, so there was neither an order nor a guardrail refusal.
 - Status: not fixed in this stage
+
+## 2026-12-26 — CI failure: real-data intent test ran without fixtures
+
+- Commit 35443b0 (Stage 7) failed on GitHub Actions. Local tests passed because the fixtures are present on this machine.
+- Cause: the intents test that checks restaurant ids against the dataset called loadDataset() at test time. The fixtures are not committed, so the test threw ENOENT on CI.
+- Fix: moved that one test into describe.skipIf(!hasFixtures), using the same fixture detection as the data tests. No assertion changed.
+- Verified with fixtures hidden: all workspaces pass, with the real-data tests skipped. Verified with fixtures present: all 31 eval tests pass.
+- Status: fixed.

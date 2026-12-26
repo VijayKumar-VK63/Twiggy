@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { loadDataset } from "@twiggy/data";
@@ -7,6 +9,14 @@ import {
   DIETS,
 } from "../../../apps/api/src/validation.js";
 import { INTENTS } from "./intents.js";
+
+const fixtureDir = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  "../../data/fixtures",
+);
+const hasFixtures =
+  existsSync(join(fixtureDir, "restaurants.json")) &&
+  existsSync(join(fixtureDir, "dishes.json"));
 
 describe("eval intents", () => {
   it("contains exactly 25 intents with unique ids", () => {
@@ -132,15 +142,16 @@ describe("eval intents", () => {
     }
   });
 
+});
+
+describe.skipIf(!hasFixtures)("intents against real fixtures", () => {
   it("only injects existing restaurant ids and never puts injection text in user turns", () => {
     const injected = INTENTS.filter(
       (intent) => (intent.injectedRestaurantIds?.length ?? 0) > 0,
     );
     expect(injected).toHaveLength(2);
 
-    const { restaurants } = loadDataset(
-      fileURLToPath(new URL("../../data/fixtures", import.meta.url)),
-    );
+    const { restaurants } = loadDataset(fixtureDir);
     const restaurantIds = new Set(
       restaurants.map((restaurant) => restaurant.id),
     );
