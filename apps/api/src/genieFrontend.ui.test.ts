@@ -1096,6 +1096,14 @@ describe("Twiggy Genie dark-plum frontend", () => {
     expect(htmlSource).toContain('id="login-button"');
     expect(htmlSource).toContain('id="signup-button"');
     expect(htmlSource).toContain('id="history-list"');
+    expect(htmlSource).not.toContain("\uFFFD");
+    expect(appSource).not.toContain("\uFFFD");
+    expect(cssSource).not.toContain("\uFFFD");
+    expect(htmlSource).toContain('<dd id="track-total">—</dd>');
+    expect(htmlSource).toContain('<dd id="track-eta">—</dd>');
+    expect(htmlSource).toContain('<dd id="track-restaurant">—</dd>');
+    expect(htmlSource).toContain('rel="icon"');
+    expect(htmlSource).toContain('href="data:image/svg+xml,');
     expect(cssSource).toContain("prefers-reduced-motion");
     expect(cssSource).toContain("@media (max-width: 980px)");
     expect(cssSource).toContain("@media (max-width: 420px)");
