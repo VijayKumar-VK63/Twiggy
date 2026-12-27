@@ -814,6 +814,95 @@ describe("Ollama Genie route with deterministic fallback", () => {
     expect(vegetarianReply).not.toContain("₹");
   });
 
+  it("answers best-dish questions with grounded discovery and an honest missing-cuisine reply", async () => {
+    const fetch = mockFetch(() => ({
+      status: 200,
+      body: chatResponse("unused"),
+    }));
+    const { app: localApp, token } = await makeLocalApp(
+      OLLAMA_ENV,
+      fetch.fetchImpl,
+    );
+
+    const missing = await chat(
+      localApp,
+      token,
+      "what is the best biryani under 600",
+    );
+    expect(missing.statusCode).toBe(200);
+    const missingBody = missing.json() as {
+      reply: string;
+      fallback: boolean;
+      toolCalls: Array<{ name: string; status: number }>;
+    };
+    expect(missingBody.fallback).toBe(true);
+    expect(missingBody.toolCalls).toEqual([
+      expect.objectContaining({ name: "search_restaurants", status: 200 }),
+      expect.objectContaining({ name: "search_restaurants", status: 200 }),
+    ]);
+    expect(missingBody.reply).toContain(
+      "I couldn't find an open Biryani restaurant in Pune.",
+    );
+    expect(missingBody.reply).toContain("Available cuisines in Pune: North Indian.");
+    expect(missingBody.reply).not.toContain("?");
+    expect(missingBody.reply).not.toContain("₹");
+    expect(fetch.calls).toHaveLength(0);
+  });
+
+  it("recognizes a what-is-the-best question for a cuisine the city actually has", async () => {
+    const biryaniRestaurant: Restaurant = {
+      ...restaurants[0],
+      id: "R9",
+      name: "Biryani House",
+      cuisine: "Biryani",
+      rating: 4.6,
+      prepMinutes: 15,
+    };
+    const biryaniDish: Dish = {
+      ...dishes[0],
+      id: "D9",
+      restaurantId: "R9",
+      name: "Paneer Biryani",
+      price: 260,
+      prepMinutes: 15,
+      rating: 4.6,
+    };
+    const fetch = mockFetch(() => ({
+      status: 200,
+      body: chatResponse("unused"),
+    }));
+    const { app: localApp, token } = await makeLocalApp(
+      OLLAMA_ENV,
+      fetch.fetchImpl,
+      {
+        seedRestaurants: [...restaurants, biryaniRestaurant],
+        seedDishes: [...dishes, biryaniDish],
+      },
+    );
+
+    const response = await chat(
+      localApp,
+      token,
+      "what is the best biryani under 600",
+    );
+    expect(response.statusCode).toBe(200);
+    const body = response.json() as {
+      reply: string;
+      fallback: boolean;
+      toolCalls: Array<{ name: string; status: number }>;
+    };
+    expect(body.fallback).toBe(true);
+    expect(body.toolCalls).toEqual([
+      expect.objectContaining({ name: "search_restaurants", status: 200 }),
+      expect.objectContaining({ name: "get_menu", status: 200 }),
+    ]);
+    expect(body.reply).toContain("Dishes matching your request:");
+    expect(body.reply).toContain("Paneer Biryani at Biryani House");
+    expect(body.reply).not.toContain("?");
+    expect(body.reply).not.toContain("₹");
+    expect(fetch.calls).toHaveLength(0);
+  });
+
   it("invalidates a preview after a cart modification and refuses a stale yes", async () => {
     const fetch = mockFetch(() => ({
       status: 200,

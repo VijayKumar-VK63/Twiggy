@@ -117,7 +117,7 @@ export const GENIE_TOOL_NAMES: GenieToolName[] = [
 
 const GENIE_TOOL_DESCRIPTIONS: Record<GenieToolSchemaName, string> = {
   search_restaurants:
-    "Search restaurants by text, cuisine, city, price band, rating, ETA, or open status.",
+    "Search restaurants by text, cuisine, city, price band, rating, ETA, or open status. maxEta is delivery minutes (1-240), not a rupee budget.",
   get_menu: "Get a restaurant's details and full menu.",
   add_to_cart:
     "Add a dish to the cart. The route enforces profile guardrails and restaurant-open checks.",

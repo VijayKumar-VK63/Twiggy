@@ -256,6 +256,24 @@ describe("MCP server", () => {
     expect((execution.body as { restaurants: unknown[] }).restaurants.length).toBeLessThanOrEqual(5);
   });
 
+  it("normalizes quantity strings on cart writes but rejects non-numeric quantities", async () => {
+    const added = await executeTool(app, token, "add_to_cart", {
+      dishId: "D1",
+      quantity: "2",
+    });
+    expect(added.status).toBe(200);
+    expect(added.body).toMatchObject({
+      items: [expect.objectContaining({ dishId: "D1", quantity: 2 })],
+    });
+
+    const invalid = await executeTool(app, token, "add_to_cart", {
+      dishId: "D1",
+      quantity: "two",
+    });
+    expect(invalid.status).toBe(400);
+    expect(invalid.body).toMatchObject({ error: "invalid tool arguments" });
+  });
+
   it("runs the menu, cart, preview, place, and track flow", async () => {
     const client = await createClient();
 

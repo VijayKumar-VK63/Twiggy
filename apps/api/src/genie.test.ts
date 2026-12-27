@@ -969,6 +969,54 @@ describe("Genie web chat routes", () => {
     expect(logged).not.toContain("quantity");
   });
 
+  it("sanitizes out-of-range model search filters before strict tool validation", async () => {
+    const { app: testApp, fake } = useApp([
+      toolCallResponse(
+        "search_restaurants",
+        {
+          city: "Pune",
+          maxEta: 600,
+          minRating: 9,
+          limit: 500,
+          priceBand: 7,
+          q: "x".repeat(120),
+        },
+        "search-clamp",
+      ),
+      textReply("I could not find a match."),
+    ]);
+    const warn = vi.spyOn(testApp.log, "warn");
+    const response = await chat("find something under 600");
+    expect(response.statusCode).toBe(200);
+    expect(
+      (response.json() as { toolCalls: unknown[] }).toolCalls,
+    ).toEqual([
+      expect.objectContaining({ name: "search_restaurants", status: 200 }),
+    ]);
+    const toolMessage = fake.calls[1].messages[
+      fake.calls[1].messages.length - 1
+    ];
+    expect(toolMessage.role).toBe("tool");
+    if (toolMessage.role === "tool") {
+      const body = JSON.parse(toolMessage.content) as {
+        error?: string;
+        restaurants?: unknown[];
+      };
+      expect(body.error).toBeUndefined();
+      expect(Array.isArray(body.restaurants)).toBe(true);
+    }
+    expect(warn).toHaveBeenCalledWith(
+      {
+        tool: "search_restaurants",
+        adjustedFields: ["maxEta", "minRating", "limit", "priceBand", "q"],
+      },
+      "adjusted model search filters",
+    );
+    const logged = JSON.stringify(warn.mock.calls);
+    expect(logged).not.toContain("600");
+    expect(logged).not.toContain("x".repeat(120));
+  });
+
   it("returns invalid tool argument issues for malformed JSON arguments", async () => {
     const malformed: LlmAssistantMessage = {
       role: "assistant",

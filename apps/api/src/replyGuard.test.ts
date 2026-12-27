@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { checkReply } from "./genie/replyGuard.js";
+import {
+  checkReply,
+  NO_GROUNDED_RESULTS_REPLY,
+} from "./genie/replyGuard.js";
 
 const cart = {
   total: 621,
@@ -63,6 +66,64 @@ describe("replyGuard", () => {
     );
     expect(
       checkReply(reply, { total: 0, items: [] }, 600, () => undefined, [140]),
+    ).toBe(reply);
+  });
+
+  it("rejects catalog claims when no successful read tool ran", () => {
+    const logs: Array<{ mismatchCount: number }> = [];
+    const reply = checkReply(
+      "The best biryani is at Clean Kitchen.",
+      { total: 0, items: [] },
+      600,
+      (details) => logs.push(details),
+      [],
+      {
+        successfulReadCount: 0,
+        successfulWriteResultCount: 0,
+        verifiedGuardrailRefusalCount: 0,
+        returnedNames: [],
+      },
+      ["Clean Kitchen", "Paneer Bowl"],
+    );
+    expect(reply).toBe(NO_GROUNDED_RESULTS_REPLY);
+    expect(logs).toEqual([{ mismatchCount: 0 }]);
+  });
+
+  it("rejects known catalog names missing from same-turn tool results", () => {
+    const reply = checkReply(
+      "Paneer Bowl is a good option.",
+      { total: 0, items: [] },
+      600,
+      () => undefined,
+      [],
+      {
+        successfulReadCount: 1,
+        successfulWriteResultCount: 0,
+        verifiedGuardrailRefusalCount: 0,
+        returnedNames: ["Dal Bowl"],
+      },
+      ["Paneer Bowl", "Dal Bowl"],
+    );
+    expect(reply).toBe(NO_GROUNDED_RESULTS_REPLY);
+  });
+
+  it("allows verified catalog names returned by a same-turn tool", () => {
+    const reply = "Paneer Bowl is a good option.";
+    expect(
+      checkReply(
+        reply,
+        { total: 0, items: [] },
+        600,
+        () => undefined,
+        [],
+        {
+          successfulReadCount: 1,
+          successfulWriteResultCount: 0,
+          verifiedGuardrailRefusalCount: 0,
+          returnedNames: ["Paneer Bowl"],
+        },
+        ["Paneer Bowl", "Dal Bowl"],
+      ),
     ).toBe(reply);
   });
 });

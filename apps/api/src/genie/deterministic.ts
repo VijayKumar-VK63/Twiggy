@@ -157,10 +157,17 @@ const ORDER_STOPWORDS = new Set([
   "whatever",
   "recommend",
   "recommends",
+  "recommended",
+  "recommendation",
   "suggest",
   "suggests",
+  "suggested",
   "suggestion",
   "suggestions",
+  "what",
+  "which",
+  "best",
+  "top",
   "okay",
   "good",
   "nice",
@@ -925,6 +932,25 @@ async function runSearch(
     });
   }
   return { restaurants };
+}
+
+async function unavailableCuisineReply(
+  execute: DeterministicToolExecutor,
+  message: string,
+  context: DeterministicContext,
+  cuisine: string | null,
+  city: string,
+): Promise<string> {
+  if (!cuisine) return "I couldn't find an open restaurant matching that.";
+  const available = await runSearch(execute, message, context, { limit: 50 });
+  const cuisines =
+    available.error || available.restaurants.length === 0
+      ? []
+      : [...new Set(available.restaurants.map((restaurant) => restaurant.cuisine))].sort();
+  if (cuisines.length === 0) {
+    return `I couldn't find an open ${cuisine} restaurant in ${city}.`;
+  }
+  return `I couldn't find an open ${cuisine} restaurant in ${city}. Available cuisines in ${city}: ${cuisines.join(", ")}.`;
 }
 
 type MenuRestaurant = {
@@ -2121,6 +2147,17 @@ async function handleDiscovery(
     if (search.error) {
       return { reply: `I couldn't search restaurants right now: ${search.error}.` };
     }
+    if (search.restaurants.length === 0) {
+      return {
+        reply: await unavailableCuisineReply(
+          execute,
+          message,
+          context,
+          cuisine,
+          city,
+        ),
+      };
+    }
     return { reply: formatRestaurantResults(rankRestaurants(search.restaurants, message)) };
   }
 
@@ -2142,6 +2179,17 @@ async function handleDiscovery(
   const search = await runSearch(execute, message, context, cuisine ? { cuisine } : {});
   if (search.error) {
     return { reply: `I couldn't search restaurants right now: ${search.error}.` };
+  }
+  if (search.restaurants.length === 0) {
+    return {
+      reply: await unavailableCuisineReply(
+        execute,
+        message,
+        context,
+        cuisine,
+        city,
+      ),
+    };
   }
   const found: { dish: DishView; restaurant: RestaurantView }[] = [];
   for (const restaurant of rankRestaurants(search.restaurants, message).slice(0, 5)) {
@@ -2511,6 +2559,13 @@ export async function runDeterministicTurn(options: {
     /\b(find|show|search|recommend|suggest|options?|looking\s+for|want|need|got\s+any)\b/i.test(
       lower,
     ) ||
+    /^\s*what(?:'s|s)?\b.*\b(?:best|top|recommend(?:ed|ation)?|suggest(?:ed|ion)?|options?)\b/i.test(
+      trimmed,
+    ) ||
+    /^\s*which\b.*\b(?:best|top|recommend(?:ed|ation)?|suggest(?:ed|ion)?|options?)\b/i.test(
+      trimmed,
+    ) ||
+    /^\s*(?:best|top)\b/i.test(trimmed) ||
     /\brestaurants?\b/i.test(lower) ||
     /\b(food|meal|dinner|lunch|breakfast|snack|dessert|sweets?)\b/i.test(lower);
   if (discoverIntent) {
