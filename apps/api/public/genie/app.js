@@ -1,10 +1,101 @@
 const TOKEN_KEY = "twiggy_genie_token";
+const ORDER_KEY = "twiggy_genie_order_id";
 const HISTORY_LIMIT = 20;
+const TRACK_POLL_MS = 5000;
+const MAX_QUANTITY = 10;
+const SESSION_ENDED_MESSAGE =
+  "Your session has ended. Start a demo or sign in again.";
 const DEMO_PROFILE = {
   diet: "veg",
   allergens: [],
   city: "Bengaluru",
   budget: 600,
+};
+
+const CUISINES = [
+  "South Indian",
+  "Chinese",
+  "Biryani",
+  "Street Food",
+  "Healthy",
+  "Desserts",
+  "North Indian",
+  "Seafood",
+];
+
+const CUISINE_ART_THEME = Object.freeze({
+  "South Indian": "south-indian",
+  Chinese: "chinese",
+  Biryani: "biryani",
+  "Street Food": "street-food",
+  Healthy: "healthy",
+  Desserts: "desserts",
+  "North Indian": "north-indian",
+  Seafood: "seafood",
+});
+
+const ALLERGENS = [
+  "peanut",
+  "tree_nut",
+  "dairy",
+  "egg",
+  "gluten",
+  "soy",
+  "shellfish",
+  "sesame",
+  "fish",
+];
+
+const ALLERGEN_LABELS = {
+  peanut: "Peanut",
+  tree_nut: "Tree nut",
+  dairy: "Dairy",
+  egg: "Egg",
+  gluten: "Gluten",
+  soy: "Soy",
+  shellfish: "Shellfish",
+  sesame: "Sesame",
+  fish: "Fish",
+};
+
+const DIET_LABELS = {
+  veg: "Veg",
+  jain: "Jain",
+  eggetarian: "Eggetarian",
+  nonveg: "Non-veg",
+};
+
+const DIET_HEADLINE_LABELS = {
+  veg: "Veg",
+  nonveg: "Non-veg",
+  jain: "Jain",
+  egg: "Egg",
+};
+
+const CITIES = [
+  "Bengaluru",
+  "Chennai",
+  "Delhi",
+  "Hyderabad",
+  "Mumbai",
+  "Pune",
+];
+
+const ORDER_STEPS = [
+  "PLACED",
+  "ACCEPTED",
+  "PREPARING",
+  "OUT_FOR_DELIVERY",
+  "DELIVERED",
+];
+
+const ORDER_STATUS_LABELS = {
+  PLACED: "Placed",
+  ACCEPTED: "Accepted",
+  PREPARING: "Preparing",
+  OUT_FOR_DELIVERY: "Out for Delivery",
+  DELIVERED: "Delivered",
+  CANCELLED: "Cancelled",
 };
 
 const elements = {
@@ -13,6 +104,16 @@ const elements = {
   tokenForm: document.getElementById("token-form"),
   tokenInput: document.getElementById("token-input"),
   connectButton: document.getElementById("connect-button"),
+  authForm: document.getElementById("auth-form"),
+  authEmail: document.getElementById("auth-email"),
+  authPassword: document.getElementById("auth-password"),
+  authAddress: document.getElementById("auth-address"),
+  authCity: document.getElementById("auth-city"),
+  authDiet: document.getElementById("auth-diet"),
+  authBudget: document.getElementById("auth-budget"),
+  authFormStatus: document.getElementById("auth-form-status"),
+  loginButton: document.getElementById("login-button"),
+  signupButton: document.getElementById("signup-button"),
   profileCard: document.getElementById("profile-card"),
   profileDiet: document.getElementById("profile-diet"),
   profileCity: document.getElementById("profile-city"),
@@ -29,12 +130,128 @@ const elements = {
   cartStatus: document.getElementById("cart-status"),
   cartItems: document.getElementById("cart-items"),
   cartTotal: document.getElementById("cart-total"),
+  connectionCard: document.getElementById("connection-card"),
+  citySelect: document.getElementById("city-select"),
+  searchForm: document.getElementById("search-form"),
+  searchInput: document.getElementById("search-input"),
+  searchButton: document.getElementById("search-button"),
+  cartButton: document.getElementById("cart-button"),
+  cartCount: document.getElementById("cart-count"),
+  cartDrawer: document.getElementById("cart-drawer"),
+  cartBackdrop: document.getElementById("cart-backdrop"),
+  cartClose: document.getElementById("cart-close"),
+  cartClear: document.getElementById("cart-clear"),
+  cartSubtotal: document.getElementById("cart-subtotal"),
+  cartAskGenie: document.getElementById("cart-ask-genie"),
+  cartPreview: document.getElementById("cart-preview"),
+  cartPreviewTotal: document.getElementById("cart-preview-total"),
+  cartPreviewWarning: document.getElementById("cart-preview-warning"),
+  cartPreviewAction: document.getElementById("cart-preview-action"),
+  cartConfirm: document.getElementById("cart-confirm"),
+  heroTalkGenie: document.getElementById("hero-talk-genie"),
+  heroBrowse: document.getElementById("hero-browse"),
+  cuisineChips: document.getElementById("cuisine-chips"),
+  clearCuisine: document.getElementById("clear-cuisine"),
+  restaurantSection: document.getElementById("restaurants-section"),
+  restaurantSummary: document.getElementById("restaurant-summary"),
+  filtersForm: document.getElementById("filters-form"),
+  filterPrice: document.getElementById("filter-price"),
+  filterRating: document.getElementById("filter-rating"),
+  filterEta: document.getElementById("filter-eta"),
+  filterOpen: document.getElementById("filter-open"),
+  filtersClear: document.getElementById("filters-clear"),
+  restaurantStatus: document.getElementById("restaurant-status"),
+  restaurantLoading: document.getElementById("restaurant-loading"),
+  restaurantEmpty: document.getElementById("restaurant-empty"),
+  restaurantError: document.getElementById("restaurant-error"),
+  restaurantErrorText: document.getElementById("restaurant-error-text"),
+  restaurantRetry: document.getElementById("restaurant-retry"),
+  restaurantReset: document.getElementById("restaurant-reset"),
+  restaurantGrid: document.getElementById("restaurant-grid"),
+  menuSection: document.getElementById("menu-section"),
+  menuBack: document.getElementById("menu-back"),
+  menuTitle: document.getElementById("menu-title"),
+  menuMeta: document.getElementById("menu-meta"),
+  menuDescription: document.getElementById("menu-description"),
+  menuBadges: document.getElementById("menu-badges"),
+  menuStatus: document.getElementById("menu-status"),
+  menuLoading: document.getElementById("menu-loading"),
+  menuError: document.getElementById("menu-error"),
+  menuErrorText: document.getElementById("menu-error-text"),
+  menuRetry: document.getElementById("menu-retry"),
+  menuDishes: document.getElementById("menu-dishes"),
+  profileViewStatus: document.getElementById("profile-view-status"),
+  profileForm: document.getElementById("profile-form"),
+  profileDietSelect: document.getElementById("profile-diet-select"),
+  profileCitySelect: document.getElementById("profile-city-select"),
+  profileBudgetInput: document.getElementById("profile-budget-input"),
+  profileAllergensOptions: document.getElementById(
+    "profile-allergens-options",
+  ),
+  profileStatus: document.getElementById("profile-status"),
+  profileSave: document.getElementById("profile-save"),
+  profileRetry: document.getElementById("profile-retry"),
+  trackForm: document.getElementById("track-form"),
+  trackOrderId: document.getElementById("track-order-id"),
+  trackButton: document.getElementById("track-button"),
+  trackStatus: document.getElementById("track-status"),
+  trackError: document.getElementById("track-error"),
+  trackErrorText: document.getElementById("track-error-text"),
+  trackRetry: document.getElementById("track-retry"),
+  trackContent: document.getElementById("track-content"),
+  trackOrderIdLabel: document.getElementById("track-order-id-label"),
+  trackStatusBadge: document.getElementById("track-status-badge"),
+  trackTimeline: document.getElementById("track-timeline"),
+  trackItems: document.getElementById("track-items"),
+  trackTotal: document.getElementById("track-total"),
+  trackEta: document.getElementById("track-eta"),
+  trackRestaurant: document.getElementById("track-restaurant"),
+  historyRefresh: document.getElementById("history-refresh"),
+  historyStatus: document.getElementById("history-status"),
+  historyList: document.getElementById("history-list"),
+  chatExamples: document.getElementById("chat-examples"),
+  chatErrorRetry: document.getElementById("chat-error-retry"),
+  chatRetry: document.getElementById("chat-retry"),
+  micButton: document.getElementById("mic-button"),
+  globalStatus: document.getElementById("global-status"),
 };
+
+const hasFullUi = Boolean(
+  elements.restaurantGrid &&
+    elements.restaurantStatus &&
+    elements.cuisineChips &&
+    elements.cartDrawer,
+);
 
 let currentToken = "";
 let connected = false;
 let busy = false;
 let history = [];
+let currentProfile = null;
+let currentCart = { restaurantId: null, items: [], total: 0 };
+let cartItemCount = 0;
+let cartBusy = false;
+let cartIsOpen = false;
+let currentPreview = null;
+let highValueAcknowledged = false;
+let lastCartFocus = null;
+let activeCuisine = "";
+let activeRestaurant = null;
+let activeDishes = [];
+let restaurantRequestId = 0;
+let menuRequestId = 0;
+let trackRequestId = 0;
+let historyRequestId = 0;
+let profileSaving = false;
+let trackBusy = false;
+let trackedOrderId = "";
+let trackTimer = null;
+let lastChatMessage = "";
+let voiceRecognition = null;
+let voiceListening = false;
+const MENU_CACHE_TTL_MS = 60 * 1000;
+const menuCache = new Map();
+const restaurantNameById = new Map();
 
 class ApiError extends Error {
   constructor(message, status) {
@@ -43,11 +260,114 @@ class ApiError extends Error {
   }
 }
 
+function netStatus(element, text) {
+  if (element) {
+    element.textContent = text;
+  }
+}
+
+function netHidden(element, hidden) {
+  if (element) {
+    element.hidden = hidden;
+  }
+}
+
+function safeSetAttribute(element, name, value) {
+  if (element && typeof element.setAttribute === "function") {
+    element.setAttribute(name, value);
+  }
+}
+
+function safeToggleClass(element, className, force) {
+  if (element && element.classList) {
+    element.classList.toggle(className, force);
+  }
+}
+
+function scrollBehavior() {
+  return typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ? "auto"
+    : "smooth";
+}
+
+function makeNode(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) {
+    node.className = className;
+  }
+  if (text !== undefined) {
+    node.textContent = text;
+  }
+  return node;
+}
+
+function on(element, eventName, handler) {
+  if (element && typeof element.addEventListener === "function") {
+    element.addEventListener(eventName, handler);
+  }
+}
+
 async function readJson(response) {
   try {
     return await response.json();
   } catch {
     return null;
+  }
+}
+
+function parseSseData(raw, onEvent) {
+  const lines = raw.split("\n");
+  const data = lines
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => line.slice(5).replace(/^ /, ""))
+    .join("\n");
+  if (!data || data === "[DONE]") {
+    return;
+  }
+  try {
+    onEvent(JSON.parse(data));
+  } catch {
+    return;
+  }
+}
+
+async function consumeSse(response, onEvent) {
+  const body = response.body;
+  if (!body || typeof body.getReader !== "function") {
+    const text = typeof response.text === "function" ? await response.text() : "";
+    const normalized = text.replace(/\r\n/g, "\n");
+    for (const block of normalized.split("\n\n")) {
+      parseSseData(block, onEvent);
+    }
+    return;
+  }
+  const reader = body.getReader();
+  const decoder =
+    typeof TextDecoder !== "undefined" ? new TextDecoder() : null;
+  let buffer = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    const decoded =
+      typeof value === "string"
+        ? value
+        : decoder
+          ? decoder.decode(value, { stream: true })
+          : "";
+    buffer = (buffer + decoded).replace(/\r\n/g, "\n");
+    let separator = buffer.indexOf("\n\n");
+    while (separator >= 0) {
+      const block = buffer.slice(0, separator);
+      buffer = buffer.slice(separator + 2);
+      parseSseData(block, onEvent);
+      separator = buffer.indexOf("\n\n");
+    }
+  }
+  if (buffer.trim()) {
+    parseSseData(buffer, onEvent);
   }
 }
 
@@ -75,7 +395,74 @@ function formatRupees(value) {
     : "—";
 }
 
+function formatRating(value) {
+  return typeof value === "number" && Number.isFinite(value)
+    ? value.toFixed(1)
+    : "—";
+}
+
+function formatDistance(value) {
+  return typeof value === "number" && Number.isFinite(value)
+    ? `${value} km`
+    : "—";
+}
+
+function formatAllergenList(list) {
+  if (!Array.isArray(list)) {
+    return "none";
+  }
+  const labels = list
+    .filter((item) => typeof item === "string")
+    .map((item) => ALLERGEN_LABELS[item] || item);
+  return labels.length > 0 ? labels.join(", ") : "none";
+}
+
+function dietLabel(value) {
+  return typeof value === "string" && DIET_LABELS[value]
+    ? DIET_LABELS[value]
+    : "—";
+}
+
+function showGlobalStatus(text) {
+  netStatus(elements.globalStatus, text);
+}
+
+function setAuthStatus(text) {
+  netStatus(elements.authStatus, text);
+}
+
+function setChatStatus(text) {
+  netStatus(elements.chatStatus, text);
+}
+
+function setCartStatus(text) {
+  netStatus(elements.cartStatus, text);
+}
+
+function setRestaurantStatus(text) {
+  netStatus(elements.restaurantStatus, text);
+}
+
+function setMenuStatus(text) {
+  netStatus(elements.menuStatus, text);
+}
+
+function setProfileStatus(text) {
+  netStatus(elements.profileStatus, text);
+}
+
+function setProfileViewStatus(text) {
+  netStatus(elements.profileViewStatus, text);
+}
+
+function setTrackStatus(text) {
+  netStatus(elements.trackStatus, text);
+}
+
 function syncControls() {
+  if (!elements.startDemo) {
+    return;
+  }
   elements.startDemo.disabled = busy;
   elements.connectButton.disabled = busy;
   elements.tokenInput.disabled = busy;
@@ -84,6 +471,50 @@ function syncControls() {
   elements.profileCard.hidden = !connected;
   elements.messageInput.disabled = !connected || busy;
   elements.sendButton.disabled = !connected || busy;
+
+  if (!hasFullUi) {
+    return;
+  }
+
+  netHidden(elements.connectionCard, connected);
+  netHidden(elements.profileForm, !connected);
+  if (elements.cartClear) {
+    elements.cartClear.disabled =
+      !connected || cartBusy || busy || cartItemCount === 0;
+  }
+  if (elements.cartAskGenie) {
+    elements.cartAskGenie.disabled =
+      !connected || cartBusy || busy || cartItemCount === 0;
+  }
+  if (elements.cartPreviewAction) {
+    elements.cartPreviewAction.disabled =
+      !connected || cartBusy || busy || cartItemCount === 0;
+  }
+  if (elements.cartConfirm) {
+    elements.cartConfirm.disabled =
+      !connected || cartBusy || busy || !currentPreview;
+  }
+  if (elements.profileSave) {
+    elements.profileSave.disabled = !connected || profileSaving || busy;
+  }
+  if (elements.profileRetry) {
+    elements.profileRetry.disabled = !connected || profileSaving;
+  }
+  if (elements.trackButton) {
+    elements.trackButton.disabled = !connected || trackBusy;
+  }
+  if (elements.trackOrderId) {
+    elements.trackOrderId.disabled = !connected || trackBusy;
+  }
+  if (elements.trackRetry) {
+    elements.trackRetry.disabled = !connected || trackBusy;
+  }
+  if (elements.micButton) {
+    elements.micButton.disabled = !connected || busy;
+  }
+  if (elements.chatRetry) {
+    elements.chatRetry.disabled = !connected || busy || !lastChatMessage;
+  }
 }
 
 function setBusy(value) {
@@ -91,16 +522,9 @@ function setBusy(value) {
   syncControls();
 }
 
-function setAuthStatus(text) {
-  elements.authStatus.textContent = text;
-}
-
-function setChatStatus(text) {
-  elements.chatStatus.textContent = text;
-}
-
-function setCartStatus(text) {
-  elements.cartStatus.textContent = text;
+function setChatRetryVisible(visible) {
+  netHidden(elements.chatErrorRetry, !visible);
+  syncControls();
 }
 
 function resetMessages() {
@@ -130,6 +554,20 @@ function appendMessage(role, text) {
   elements.messages.scrollTop = elements.messages.scrollHeight;
 }
 
+function appendStreamingMessage() {
+  const article = document.createElement("article");
+  article.className = "message message-assistant";
+  const label = document.createElement("span");
+  label.className = "message-role";
+  label.textContent = "Genie";
+  const paragraph = document.createElement("p");
+  paragraph.className = "message-text";
+  paragraph.textContent = "";
+  article.append(label, paragraph);
+  elements.messages.append(article);
+  return paragraph;
+}
+
 function renderTrace(toolCalls) {
   elements.traceList.replaceChildren();
 
@@ -139,10 +577,17 @@ function renderTrace(toolCalls) {
         continue;
       }
       const item = document.createElement("li");
-      item.textContent =
+      const summary =
         typeof trace.summary === "string" && trace.summary
           ? trace.summary
           : "tool call";
+      if (typeof trace.name === "string" && trace.name) {
+        const status =
+          typeof trace.status === "number" ? ` (${trace.status})` : "";
+        item.textContent = `${trace.name}${status}: ${summary}`;
+      } else {
+        item.textContent = summary;
+      }
       elements.traceList.append(item);
     }
   }
@@ -160,27 +605,116 @@ function renderProfile(profile) {
     elements.profileCity.textContent = "—";
     elements.profileBudget.textContent = "—";
     elements.profileAllergens.textContent = "—";
+  } else {
+    elements.profileDiet.textContent = dietLabel(profile.diet);
+    elements.profileCity.textContent =
+      typeof profile.city === "string" ? profile.city : "—";
+    elements.profileBudget.textContent = formatRupees(profile.budget);
+    elements.profileAllergens.textContent = formatAllergenList(
+      profile.allergens,
+    );
+  }
+  syncProfileForm(profile && typeof profile === "object" ? profile : null);
+}
+
+function syncProfileForm(profile) {
+  if (!hasFullUi || !elements.profileForm) {
     return;
   }
+  if (!profile) {
+    elements.profileBudgetInput.value = "";
+    if (elements.profileAllergensOptions) {
+      const inputs = elements.profileAllergensOptions.querySelectorAll(
+        'input[type="checkbox"]',
+      );
+      for (const checkbox of inputs) {
+        checkbox.checked = false;
+      }
+    }
+    return;
+  }
+  if (DIET_LABELS[profile.diet] && elements.profileDietSelect) {
+    elements.profileDietSelect.value = profile.diet;
+  }
+  if (CITIES.includes(profile.city) && elements.profileCitySelect) {
+    elements.profileCitySelect.value = profile.city;
+  }
+  if (elements.profileBudgetInput) {
+    elements.profileBudgetInput.value =
+      typeof profile.budget === "number" ? String(profile.budget) : "";
+  }
+  if (elements.profileAllergensOptions) {
+    const selected = new Set(
+      Array.isArray(profile.allergens)
+        ? profile.allergens.filter((item) => typeof item === "string")
+        : [],
+    );
+    const inputs = elements.profileAllergensOptions.querySelectorAll(
+      'input[type="checkbox"]',
+    );
+    for (const checkbox of inputs) {
+      checkbox.checked = selected.has(checkbox.value);
+    }
+  }
+}
 
-  elements.profileDiet.textContent =
-    typeof profile.diet === "string" ? profile.diet : "—";
-  elements.profileCity.textContent =
-    typeof profile.city === "string" ? profile.city : "—";
-  elements.profileBudget.textContent = formatRupees(profile.budget);
-  const allergens = Array.isArray(profile.allergens)
-    ? profile.allergens.filter((item) => typeof item === "string")
-    : [];
-  elements.profileAllergens.textContent =
-    allergens.length > 0 ? allergens.join(", ") : "none";
+function updateCartIndicators() {
+  if (elements.cartCount) {
+    elements.cartCount.textContent = String(cartItemCount);
+    safeSetAttribute(
+      elements.cartCount,
+      "aria-label",
+      `${cartItemCount} ${cartItemCount === 1 ? "item" : "items"} in cart`,
+    );
+  }
+  if (elements.cartSubtotal) {
+    elements.cartSubtotal.textContent = formatRupees(currentCart.total);
+  }
+  if (elements.cartTotal) {
+    elements.cartTotal.textContent = formatRupees(currentCart.total);
+  }
+  if (elements.cartButton) {
+    safeSetAttribute(
+      elements.cartButton,
+      "aria-label",
+      `Open cart, ${cartItemCount} ${cartItemCount === 1 ? "item" : "items"}`,
+    );
+  }
+  if (hasFullUi) {
+    syncControls();
+  }
 }
 
 function renderCart(cart) {
+  resetCartPreview();
   elements.cartItems.replaceChildren();
   const items =
     cart && typeof cart === "object" && Array.isArray(cart.items)
       ? cart.items
       : [];
+  const restaurantId =
+    cart &&
+    typeof cart === "object" &&
+    typeof cart.restaurantId === "string"
+      ? cart.restaurantId
+      : null;
+  const total =
+    cart && typeof cart === "object" && typeof cart.total === "number"
+      ? cart.total
+      : 0;
+
+  currentCart = { restaurantId, items, total };
+  cartItemCount = 0;
+  for (const item of items) {
+    if (
+      item &&
+      typeof item === "object" &&
+      typeof item.quantity === "number" &&
+      Number.isFinite(item.quantity)
+    ) {
+      cartItemCount += item.quantity;
+    }
+  }
 
   if (items.length === 0) {
     const empty = document.createElement("li");
@@ -188,6 +722,7 @@ function renderCart(cart) {
     empty.textContent = "Cart is empty.";
     elements.cartItems.append(empty);
     elements.cartTotal.textContent = "₹0";
+    updateCartIndicators();
     return;
   }
 
@@ -196,22 +731,261 @@ function renderCart(cart) {
       continue;
     }
     const row = document.createElement("li");
-    const name = document.createElement("span");
-    name.textContent = typeof item.name === "string" ? item.name : "Item";
-    const meta = document.createElement("span");
-    meta.className = "cart-line-meta";
+    const top = makeNode("div", "cart-line-top");
+    const name = makeNode(
+      "span",
+      "cart-line-name",
+      typeof item.name === "string" ? item.name : "Item",
+    );
     const quantity =
-      typeof item.quantity === "number" ? String(item.quantity) : "?";
+      typeof item.quantity === "number" ? item.quantity : 0;
     const lineTotal =
       typeof item.lineTotal === "number"
         ? formatRupees(item.lineTotal)
         : "—";
-    meta.textContent = `${quantity} × ${lineTotal}`;
-    row.append(name, meta);
+    const totalLabel = makeNode("span", "cart-line-total", lineTotal);
+    top.append(name, totalLabel);
+    row.append(top);
+
+    const meta = makeNode(
+      "span",
+      "cart-line-meta",
+      `${quantity} × ${formatRupees(item.price)} each`,
+    );
+    row.append(meta);
+
+    if (hasFullUi && typeof item.dishId === "string") {
+      const controls = makeNode("div", "cart-line-controls");
+      const minus = makeNode("button", "qty-button", "−");
+      minus.type = "button";
+      minus.disabled = quantity <= 1 || cartBusy;
+      safeSetAttribute(minus, "aria-label", `Decrease ${item.name} quantity`);
+      on(minus, "click", () => {
+        void updateCartItem(item.dishId, quantity - 1);
+      });
+      const value = makeNode("span", "qty-value", String(quantity));
+      const plus = makeNode("button", "qty-button", "+");
+      plus.type = "button";
+      plus.disabled = quantity >= MAX_QUANTITY || cartBusy;
+      safeSetAttribute(plus, "aria-label", `Increase ${item.name} quantity`);
+      on(plus, "click", () => {
+        void updateCartItem(item.dishId, quantity + 1);
+      });
+      const remove = makeNode("button", "cart-remove", "Remove");
+      remove.type = "button";
+      remove.disabled = cartBusy;
+      safeSetAttribute(remove, "aria-label", `Remove ${item.name} from cart`);
+      on(remove, "click", () => {
+        void updateCartItem(item.dishId, 0);
+      });
+      controls.append(minus, value, plus, remove);
+      row.append(controls);
+    }
+
     elements.cartItems.append(row);
   }
 
-  elements.cartTotal.textContent = formatRupees(cart.total);
+  elements.cartTotal.textContent = formatRupees(total);
+  updateCartIndicators();
+}
+
+function resetCartPreview() {
+  currentPreview = null;
+  highValueAcknowledged = false;
+  netHidden(elements.cartPreview, true);
+  netHidden(elements.cartPreviewWarning, true);
+  if (elements.cartPreviewWarning) {
+    elements.cartPreviewWarning.textContent = "";
+  }
+  if (elements.cartConfirm) {
+    elements.cartConfirm.disabled = true;
+    elements.cartConfirm.textContent = "Confirm and place order";
+  }
+}
+
+function updateCartPreviewView() {
+  if (!currentPreview) {
+    netHidden(elements.cartPreview, true);
+    if (elements.cartConfirm) {
+      elements.cartConfirm.disabled = true;
+    }
+    return;
+  }
+
+  netHidden(elements.cartPreview, false);
+  if (elements.cartPreviewTotal) {
+    elements.cartPreviewTotal.textContent = formatRupees(currentPreview.total);
+  }
+  const warnings = [];
+  if (currentPreview.overBudget) {
+    const budget =
+      typeof currentPreview.budget === "number"
+        ? ` of ${formatRupees(currentPreview.budget)}`
+        : "";
+    warnings.push(`This order is over your budget${budget}.`);
+  }
+  if (currentPreview.requiresHighValueAck) {
+    warnings.push(
+      highValueAcknowledged
+        ? "High-value total acknowledged. Confirm once more to place the order."
+        : "This is a high-value order above ₹2000. A second confirmation is required.",
+    );
+  }
+  if (elements.cartPreviewWarning) {
+    elements.cartPreviewWarning.textContent = warnings.join(" ");
+    netHidden(elements.cartPreviewWarning, warnings.length === 0);
+  }
+  if (elements.cartConfirm) {
+    const needsHighValueStep =
+      currentPreview.requiresHighValueAck && !highValueAcknowledged;
+    elements.cartConfirm.textContent = needsHighValueStep
+      ? "Acknowledge high-value order"
+      : "Confirm and place order";
+    elements.cartConfirm.disabled = !connected || cartBusy || busy;
+  }
+}
+
+async function previewCartOrder() {
+  if (
+    !hasFullUi ||
+    !connected ||
+    cartBusy ||
+    busy ||
+    cartItemCount === 0
+  ) {
+    return;
+  }
+  cartBusy = true;
+  resetCartPreview();
+  syncControls();
+  setCartStatus("Preparing preview...");
+  try {
+    const response = await fetch("/api/orders/preview", {
+      method: "POST",
+      headers: { authorization: `Bearer ${currentToken}` },
+    });
+    const payload = await readJson(response);
+    if (!response.ok) {
+      if (response.status === 401) {
+        clearSession(SESSION_ENDED_MESSAGE);
+        return;
+      }
+      throw new ApiError(
+        errorFromPayload(payload, "Could not preview your order"),
+        response.status,
+      );
+    }
+    if (
+      !payload ||
+      typeof payload !== "object" ||
+      typeof payload.confirmationId !== "string" ||
+      typeof payload.total !== "number" ||
+      !Number.isFinite(payload.total)
+    ) {
+      throw new ApiError("Could not preview your order", 500);
+    }
+    currentPreview = {
+      confirmationId: payload.confirmationId,
+      total: payload.total,
+      requiresHighValueAck: payload.requiresHighValueAck === true,
+      overBudget: payload.overBudget === true,
+      budget: typeof payload.budget === "number" ? payload.budget : null,
+    };
+    highValueAcknowledged = false;
+    setCartStatus("Preview ready. Confirm to place the order.");
+  } catch (error) {
+    resetCartPreview();
+    setCartStatus(errorMessage(error));
+  } finally {
+    cartBusy = false;
+    syncControls();
+    updateCartPreviewView();
+  }
+}
+
+async function confirmPreviewedOrder() {
+  if (
+    !hasFullUi ||
+    !connected ||
+    !currentPreview ||
+    cartBusy ||
+    busy
+  ) {
+    return;
+  }
+  if (currentPreview.requiresHighValueAck && !highValueAcknowledged) {
+    highValueAcknowledged = true;
+    setCartStatus(
+      "High-value total acknowledged. Confirm once more to place the order.",
+    );
+    updateCartPreviewView();
+    syncControls();
+    return;
+  }
+
+  const preview = currentPreview;
+  const body = { confirmationId: preview.confirmationId };
+  if (preview.requiresHighValueAck) {
+    body.acknowledgeHighValue = true;
+  }
+  if (preview.overBudget) {
+    body.acknowledgeOverBudget = true;
+  }
+
+  cartBusy = true;
+  syncControls();
+  updateCartPreviewView();
+  setCartStatus("Placing order...");
+  try {
+    const response = await fetch("/api/orders", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${currentToken}`,
+      },
+      body: JSON.stringify(body),
+    });
+    const payload = await readJson(response);
+    if (!response.ok) {
+      if (response.status === 401) {
+        clearSession(SESSION_ENDED_MESSAGE);
+        return;
+      }
+      throw new ApiError(
+        errorFromPayload(payload, "Could not place order"),
+        response.status,
+      );
+    }
+    const order =
+      payload && typeof payload === "object" ? payload.order : null;
+    if (!order || typeof order.id !== "string") {
+      throw new ApiError("Could not place order", 500);
+    }
+
+    resetCartPreview();
+    renderCart(null);
+    setCartStatus("Order placed.");
+    showGlobalStatus(`Order ${order.id} placed.`);
+    trackedOrderId = order.id;
+    sessionStorage.setItem(ORDER_KEY, order.id);
+    if (elements.trackOrderId) {
+      elements.trackOrderId.value = order.id;
+    }
+    closeCartDrawer();
+    setView("track");
+  } catch (error) {
+    resetCartPreview();
+    const text = errorMessage(error);
+    setCartStatus(text);
+    showGlobalStatus(text);
+  } finally {
+    cartBusy = false;
+    syncControls();
+    updateCartPreviewView();
+    if (activeRestaurant) {
+      renderMenuDishes();
+    }
+  }
 }
 
 async function fetchProfile(tokenValue) {
@@ -225,6 +999,50 @@ async function fetchProfile(tokenValue) {
       response.status,
     );
   }
+  return payload;
+}
+
+async function fetchMenuPayload(restaurantId) {
+  const response = await fetch(
+    `/api/restaurants/${encodeURIComponent(restaurantId)}/menu`,
+    {
+      headers: { authorization: `Bearer ${currentToken}` },
+    },
+  );
+  const payload = await readJson(response);
+  if (!response.ok) {
+    throw new ApiError(
+      errorFromPayload(payload, "Could not load menu"),
+      response.status,
+    );
+  }
+  return payload;
+}
+
+function getCachedMenuPayload(restaurantId) {
+  const entry = menuCache.get(restaurantId);
+  if (!entry) {
+    return null;
+  }
+  if (Date.now() >= entry.expiresAt) {
+    menuCache.delete(restaurantId);
+    return null;
+  }
+  return entry.payload;
+}
+
+async function getMenuPayload(restaurantId, force = false) {
+  if (!force) {
+    const cached = getCachedMenuPayload(restaurantId);
+    if (cached) {
+      return cached;
+    }
+  }
+  const payload = await fetchMenuPayload(restaurantId);
+  menuCache.set(restaurantId, {
+    payload,
+    expiresAt: Date.now() + MENU_CACHE_TTL_MS,
+  });
   return payload;
 }
 
@@ -245,6 +1063,9 @@ async function refreshCart() {
     }
     renderCart(payload);
     setCartStatus("");
+    if (hasFullUi && activeRestaurant) {
+      renderMenuDishes();
+    }
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) {
       showSessionEnded();
@@ -255,22 +1076,141 @@ async function refreshCart() {
 }
 
 function showSessionEnded() {
-  clearSession("Your session has ended. Start a demo or sign in again.");
+  clearSession(SESSION_ENDED_MESSAGE);
+}
+
+function stopTrackPolling() {
+  if (trackTimer !== null) {
+    clearTimeout(trackTimer);
+    trackTimer = null;
+  }
+}
+
+function closeCartDrawer() {
+  if (!hasFullUi || !elements.cartDrawer) {
+    return;
+  }
+  cartIsOpen = false;
+  safeToggleClass(elements.cartDrawer, "is-open", false);
+  safeSetAttribute(elements.cartDrawer, "aria-hidden", "true");
+  netHidden(elements.cartBackdrop, true);
+  safeSetAttribute(elements.cartButton, "aria-expanded", "false");
+  safeToggleClass(document.body, "cart-open", false);
+  if (
+    lastCartFocus &&
+    typeof lastCartFocus.focus === "function" &&
+    lastCartFocus.isConnected !== false
+  ) {
+    lastCartFocus.focus();
+  }
+  lastCartFocus = null;
+}
+
+function stopVoiceInput() {
+  if (voiceRecognition && typeof voiceRecognition.stop === "function") {
+    try {
+      voiceRecognition.stop();
+    } catch {
+      voiceRecognition = null;
+    }
+  }
+  voiceRecognition = null;
+  voiceListening = false;
+  updateMicButton();
+}
+
+function updateMicButton() {
+  if (!elements.micButton) {
+    return;
+  }
+  safeSetAttribute(
+    elements.micButton,
+    "aria-pressed",
+    voiceListening ? "true" : "false",
+  );
+  safeSetAttribute(
+    elements.micButton,
+    "aria-label",
+    voiceListening ? "Stop voice input" : "Start voice input",
+  );
+  safeToggleClass(elements.micButton, "is-listening", voiceListening);
 }
 
 function clearSession(message) {
+  stopTrackPolling();
+  stopVoiceInput();
   sessionStorage.removeItem(TOKEN_KEY);
+  sessionStorage.removeItem(ORDER_KEY);
   currentToken = "";
   connected = false;
   busy = false;
   history = [];
+  currentProfile = null;
+  currentCart = { restaurantId: null, items: [], total: 0 };
+  cartItemCount = 0;
+  cartBusy = false;
+  profileSaving = false;
+  trackBusy = false;
+  trackedOrderId = "";
+  lastChatMessage = "";
+  activeRestaurant = null;
+  activeDishes = [];
+  restaurantRequestId += 1;
+  menuRequestId += 1;
+  trackRequestId += 1;
+  historyRequestId += 1;
+  menuCache.clear();
+  restaurantNameById.clear();
+
   renderProfile(null);
   renderCart(null);
+  renderOrderHistory([]);
   resetMessages();
   renderTrace([]);
   setCartStatus("");
   setChatStatus("Start demo or connect a token to chat.");
   setAuthStatus(message || "Start a demo or connect with your token.");
+
+  if (hasFullUi) {
+    setChatRetryVisible(false);
+    setRestaurantStatus("Start demo or connect a token to discover restaurants.");
+    setMenuStatus("");
+    setProfileStatus("");
+    setProfileViewStatus(
+      "Start demo or connect a token to view and edit your profile.",
+    );
+    setTrackStatus("");
+    closeCartDrawer();
+    closeMenuView();
+    netHidden(elements.restaurantLoading, true);
+    netHidden(elements.restaurantEmpty, true);
+    netHidden(elements.restaurantError, true);
+    netHidden(elements.menuLoading, true);
+    netHidden(elements.menuError, true);
+    netHidden(elements.trackContent, true);
+    netHidden(elements.trackError, true);
+    netHidden(elements.profileRetry, true);
+    if (elements.restaurantGrid) {
+      elements.restaurantGrid.replaceChildren();
+    }
+    if (elements.menuDishes) {
+      elements.menuDishes.replaceChildren();
+    }
+    if (elements.restaurantSummary) {
+      elements.restaurantSummary.textContent = "";
+    }
+    if (elements.trackOrderId) {
+      elements.trackOrderId.value = "";
+    }
+    if (elements.searchInput) {
+      elements.searchInput.value = "";
+    }
+    if (elements.profileBudgetInput) {
+      elements.profileBudgetInput.value = "";
+    }
+    setView("discover");
+  }
+
   syncControls();
 }
 
@@ -280,6 +1220,1575 @@ function showWelcome() {
     "assistant",
     "Hi! Tell me what you would like to eat. I can search restaurants, check menus, build your cart, and preview an order before you confirm.",
   );
+}
+
+async function loadRestaurants() {
+  if (!hasFullUi) {
+    return;
+  }
+  if (!connected) {
+    setRestaurantStatus(
+      "Start demo or connect a token to discover restaurants.",
+    );
+    elements.restaurantGrid.replaceChildren();
+    netHidden(elements.restaurantLoading, true);
+    netHidden(elements.restaurantEmpty, true);
+    netHidden(elements.restaurantError, true);
+    netStatus(elements.restaurantSummary, "");
+    return;
+  }
+
+  const requestId = (restaurantRequestId += 1);
+  activeRestaurant = null;
+  activeDishes = [];
+  closeMenuView();
+  netHidden(elements.restaurantSection, false);
+  netHidden(elements.menuSection, true);
+  netHidden(elements.restaurantError, true);
+  netHidden(elements.restaurantEmpty, true);
+  netHidden(elements.restaurantLoading, false);
+  elements.restaurantGrid.replaceChildren();
+  setRestaurantStatus("Loading restaurants...");
+  netStatus(elements.restaurantSummary, "");
+
+  try {
+    const params = buildRestaurantQuery();
+    const response = await fetch(`/api/restaurants?${params.toString()}`, {
+      headers: { authorization: `Bearer ${currentToken}` },
+    });
+    const payload = await readJson(response);
+    if (requestId !== restaurantRequestId) {
+      return;
+    }
+    if (!response.ok) {
+      if (response.status === 401) {
+        clearSession(SESSION_ENDED_MESSAGE);
+        return;
+      }
+      throw new ApiError(
+        errorFromPayload(payload, "Could not load restaurants"),
+        response.status,
+      );
+    }
+
+    let list =
+      payload && Array.isArray(payload.restaurants)
+        ? payload.restaurants.filter((item) => item && typeof item === "object")
+        : [];
+
+    const selectedDiet = selectedDietFilter();
+    if (selectedDiet !== "all" && list.length > 0) {
+      setRestaurantStatus(
+        `Checking ${DIET_HEADLINE_LABELS[selectedDiet] || selectedDiet} menus for ${list.length} restaurants...`,
+      );
+      list = await filterByDiet(list, selectedDiet, requestId);
+      if (requestId !== restaurantRequestId || !connected) {
+        return;
+      }
+    }
+
+    if (requestId !== restaurantRequestId || !connected) {
+      return;
+    }
+
+    renderRestaurantList(list);
+    netHidden(elements.restaurantEmpty, list.length > 0);
+    netHidden(elements.restaurantError, true);
+    netStatus(
+      elements.restaurantSummary,
+      list.length === 0
+        ? "0 restaurants"
+        : `${list.length} ${list.length === 1 ? "restaurant" : "restaurants"}${
+            selectedDiet !== "all"
+              ? ` · ${DIET_HEADLINE_LABELS[selectedDiet] || selectedDiet}`
+              : ""
+          }`,
+    );
+    setRestaurantStatus(
+      list.length === 0
+        ? "No restaurants found. Try clearing filters or choosing another city."
+        : "",
+    );
+  } catch (error) {
+    if (requestId !== restaurantRequestId) {
+      return;
+    }
+    if (error instanceof ApiError && error.status === 401) {
+      clearSession(SESSION_ENDED_MESSAGE);
+      return;
+    }
+    netStatus(elements.restaurantSummary, "");
+    setRestaurantStatus("");
+    netHidden(elements.restaurantEmpty, true);
+    netStatus(
+      elements.restaurantErrorText,
+      errorMessage(error),
+    );
+    netHidden(elements.restaurantError, false);
+    elements.restaurantGrid.replaceChildren();
+  } finally {
+    if (requestId === restaurantRequestId) {
+      netHidden(elements.restaurantLoading, true);
+    }
+  }
+}
+
+function buildRestaurantQuery() {
+  const params = new URLSearchParams();
+  const q = elements.searchInput ? elements.searchInput.value.trim() : "";
+  if (q) {
+    params.set("q", q);
+  }
+  if (activeCuisine) {
+    params.set("cuisine", activeCuisine);
+  }
+  const city =
+    (elements.citySelect && elements.citySelect.value) ||
+    (currentProfile && currentProfile.city) ||
+    "";
+  if (city) {
+    params.set("city", city);
+  }
+  if (elements.filterPrice && elements.filterPrice.value) {
+    params.set("priceBand", elements.filterPrice.value);
+  }
+  if (elements.filterRating && elements.filterRating.value) {
+    params.set("minRating", elements.filterRating.value);
+  }
+  if (elements.filterEta && elements.filterEta.value) {
+    params.set("maxEta", elements.filterEta.value);
+  }
+  if (elements.filterOpen && elements.filterOpen.checked) {
+    params.set("openOnly", "true");
+  }
+  params.set("limit", "50");
+  return params;
+}
+
+function selectedDietFilter() {
+  if (!elements.filtersForm) {
+    return "all";
+  }
+  const checked = elements.filtersForm.querySelector(
+    'input[name="dietFilter"]:checked',
+  );
+  return checked && typeof checked.value === "string" ? checked.value : "all";
+}
+
+function menuMatchesDiet(dishes, diet) {
+  const list = Array.isArray(dishes) ? dishes : [];
+  if (diet === "veg") {
+    return list.some((dish) => dish && dish.diet === "veg");
+  }
+  if (diet === "nonveg") {
+    return list.some((dish) => dish && dish.diet === "nonveg");
+  }
+  if (diet === "jain") {
+    return list.some(
+      (dish) =>
+        dish && dish.diet === "veg" && dish.jainFriendly === true,
+    );
+  }
+  if (diet === "egg") {
+    return list.some((dish) => dish && dish.diet === "egg");
+  }
+  return true;
+}
+
+async function restaurantMatchesDiet(restaurant, diet) {
+  try {
+    const payload = await getMenuPayload(restaurant.id);
+    return menuMatchesDiet(payload ? payload.dishes : [], diet);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      clearSession(SESSION_ENDED_MESSAGE);
+      return false;
+    }
+    return false;
+  }
+}
+
+async function filterByDiet(list, diet, requestId) {
+  const results = new Array(list.length).fill(false);
+  let cursor = 0;
+  const workerCount = Math.min(6, list.length);
+  const workers = [];
+  for (let worker = 0; worker < workerCount; worker += 1) {
+    workers.push(
+      (async () => {
+        while (connected && requestId === restaurantRequestId) {
+          const index = cursor;
+          cursor += 1;
+          if (index >= list.length) {
+            return;
+          }
+          results[index] = await restaurantMatchesDiet(list[index], diet);
+        }
+      })(),
+    );
+  }
+  await Promise.all(workers);
+  return list.filter((_, index) => results[index]);
+}
+
+function renderCuisineChips() {
+  if (!hasFullUi || !elements.cuisineChips) {
+    return;
+  }
+  elements.cuisineChips.replaceChildren();
+  for (const cuisine of CUISINES) {
+    const button = makeNode(
+      "button",
+      `cuisine-chip${activeCuisine === cuisine ? " is-active" : ""}`,
+    );
+    button.type = "button";
+    safeSetAttribute(
+      button,
+      "aria-pressed",
+      activeCuisine === cuisine ? "true" : "false",
+    );
+    const dot = makeNode("span", "cuisine-chip-dot");
+    dot.setAttribute("aria-hidden", "true");
+    const label = makeNode("span", "", cuisine);
+    button.append(dot, label);
+    on(button, "click", () => {
+      activeCuisine = activeCuisine === cuisine ? "" : cuisine;
+      renderCuisineChips();
+      if (connected) {
+        void loadRestaurants();
+      }
+    });
+    elements.cuisineChips.append(button);
+  }
+  netHidden(elements.clearCuisine, !activeCuisine);
+}
+
+function renderRestaurantList(list) {
+  elements.restaurantGrid.replaceChildren();
+  for (const restaurant of list) {
+    const id = typeof restaurant.id === "string" ? restaurant.id : "";
+    const name =
+      typeof restaurant.name === "string" ? restaurant.name : "Restaurant";
+    if (id) {
+      restaurantNameById.set(id, name);
+    }
+    const article = makeNode("article", "restaurant-card");
+    const art = makeNode("span", "restaurant-art");
+    art.dataset.cuisine = CUISINE_ART_THEME[restaurant.cuisine] || "default";
+    art.setAttribute("aria-hidden", "true");
+    const top = makeNode("div", "restaurant-card-top");
+    const titleWrap = makeNode("div");
+    const title = makeNode("h3", "", name);
+    const tags = makeNode("div", "restaurant-tags");
+    if (typeof restaurant.cuisine === "string") {
+      tags.append(makeNode("span", "", restaurant.cuisine));
+    }
+    if (typeof restaurant.city === "string") {
+      tags.append(makeNode("span", "", `· ${restaurant.city}`));
+    }
+    titleWrap.append(title, tags);
+
+    const isOpen = restaurant.isOpen === true;
+    const openPill = makeNode(
+      "span",
+      `pill ${isOpen ? "is-open" : "is-closed"}`,
+      isOpen ? "Open now" : "Closed",
+    );
+    top.append(titleWrap, openPill);
+    article.append(art, top);
+
+    if (typeof restaurant.description === "string") {
+      article.append(
+        makeNode(
+          "p",
+          "restaurant-card-description",
+          restaurant.description,
+        ),
+      );
+    }
+
+    const metaRow = makeNode("div", "restaurant-meta-row");
+    metaRow.append(
+      makeNode("span", "", `Rating ${formatRating(restaurant.rating)}`),
+      makeNode("span", "", `ETA ${restaurant.etaMinutes ?? "—"} min`),
+      makeNode("span", "", `${formatDistance(restaurant.distanceKm)} away`),
+      makeNode("span", "", `Price band ${restaurant.priceBand ?? "—"}`),
+    );
+    article.append(metaRow);
+
+    const button = makeNode("button", "button secondary", "View menu");
+    button.type = "button";
+    on(button, "click", () => {
+      void openRestaurant(restaurant);
+    });
+    article.append(button);
+    elements.restaurantGrid.append(article);
+  }
+}
+
+function closeMenuView() {
+  if (!hasFullUi) {
+    return;
+  }
+  activeRestaurant = null;
+  activeDishes = [];
+  netHidden(elements.menuSection, true);
+  netHidden(elements.restaurantSection, false);
+  netHidden(elements.menuLoading, true);
+  netHidden(elements.menuError, true);
+  setMenuStatus("");
+}
+
+async function openRestaurant(restaurant) {
+  if (!hasFullUi || !connected || !restaurant) {
+    return;
+  }
+  activeRestaurant = restaurant;
+  activeDishes = [];
+  netHidden(elements.restaurantSection, true);
+  netHidden(elements.menuSection, false);
+  netHidden(elements.menuError, true);
+  netHidden(elements.menuLoading, true);
+  netStatus(elements.menuTitle, restaurant.name || "Restaurant menu");
+  netStatus(
+    elements.menuMeta,
+    [restaurant.cuisine, restaurant.city].filter(Boolean).join(" · "),
+  );
+  netStatus(elements.menuDescription, restaurant.description || "");
+  if (elements.menuBadges) {
+    elements.menuBadges.replaceChildren();
+  }
+  setMenuStatus("Loading menu...");
+  if (typeof elements.menuSection.scrollIntoView === "function") {
+    elements.menuSection.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
+  }
+  await loadMenu(restaurant, false);
+}
+
+async function loadMenu(restaurant, force) {
+  if (!hasFullUi || !connected || !restaurant) {
+    return;
+  }
+  activeRestaurant = restaurant;
+  const requestId = (menuRequestId += 1);
+  netHidden(elements.menuError, true);
+  netHidden(elements.menuLoading, false);
+  netStatus(elements.menuStatus, "Loading menu...");
+  elements.menuDishes.replaceChildren();
+
+  let payload = !force ? getCachedMenuPayload(restaurant.id) : null;
+  if (payload) {
+    renderMenuData(payload);
+    return;
+  }
+
+  try {
+    payload = await getMenuPayload(restaurant.id, force);
+    if (requestId !== menuRequestId) {
+      return;
+    }
+    renderMenuData(payload);
+  } catch (error) {
+    if (requestId !== menuRequestId) {
+      return;
+    }
+    if (error instanceof ApiError && error.status === 401) {
+      clearSession(SESSION_ENDED_MESSAGE);
+      return;
+    }
+    setMenuStatus("");
+    netStatus(elements.menuErrorText, errorMessage(error));
+    netHidden(elements.menuError, false);
+  } finally {
+    if (requestId === menuRequestId) {
+      netHidden(elements.menuLoading, true);
+    }
+  }
+}
+
+function renderMenuData(payload) {
+  const restaurant =
+    payload && payload.restaurant && typeof payload.restaurant === "object"
+      ? payload.restaurant
+      : activeRestaurant;
+  if (restaurant) {
+    activeRestaurant = { ...(activeRestaurant || {}), ...restaurant };
+  }
+  activeDishes =
+    payload && Array.isArray(payload.dishes)
+      ? payload.dishes.filter((dish) => dish && typeof dish === "object")
+      : [];
+
+  const current = activeRestaurant || {};
+  netStatus(elements.menuTitle, current.name || "Restaurant menu");
+  netStatus(
+    elements.menuMeta,
+    [current.cuisine, current.city].filter(Boolean).join(" · "),
+  );
+  netStatus(elements.menuDescription, current.description || "");
+  if (elements.menuBadges) {
+    elements.menuBadges.replaceChildren();
+    if (typeof current.etaMinutes === "number") {
+      elements.menuBadges.append(
+        makeNode("span", "pill", `ETA ${current.etaMinutes} min`),
+      );
+    }
+    if (typeof current.isOpen === "boolean") {
+      elements.menuBadges.append(
+        makeNode(
+          "span",
+          `pill ${current.isOpen ? "is-open" : "is-closed"}`,
+          current.isOpen ? "Open now" : "Closed",
+        ),
+      );
+    }
+    if (typeof current.rating === "number") {
+      elements.menuBadges.append(
+        makeNode("span", "pill", `Rating ${formatRating(current.rating)}`),
+      );
+    }
+  }
+  setMenuStatus("");
+  netHidden(elements.menuError, true);
+  netHidden(elements.menuLoading, true);
+  renderMenuDishes();
+}
+
+function allowedDietsForProfile(profileDiet) {
+  if (profileDiet === "nonveg") return ["veg", "egg", "nonveg"];
+  if (profileDiet === "eggetarian") return ["veg", "egg"];
+  return ["veg"];
+}
+
+function dishBlockReason(dish, restaurant) {
+  if (!currentProfile) {
+    return "profile unavailable";
+  }
+  if (
+    currentCart.restaurantId &&
+    restaurant &&
+    restaurant.id &&
+    currentCart.restaurantId !== restaurant.id
+  ) {
+    return "cart already has items from another restaurant";
+  }
+  if (
+    !allowedDietsForProfile(currentProfile.diet).includes(dish.diet)
+  ) {
+    return `dish not allowed: ${currentProfile.diet} profile cannot order ${dish.diet} dish`;
+  }
+  if (currentProfile.diet === "jain" && dish.jainFriendly === false) {
+    return "dish not allowed: dish is not Jain-friendly";
+  }
+  const dishAllergens = Array.isArray(dish.allergens)
+    ? dish.allergens.filter((item) => typeof item === "string")
+    : [];
+  const conflicts = (Array.isArray(currentProfile.allergens)
+    ? currentProfile.allergens
+    : []
+  )
+    .filter((allergen) => dishAllergens.includes(allergen))
+    .sort();
+  if (conflicts[0] !== undefined) {
+    return `dish not allowed: dish contains ${conflicts[0]}`;
+  }
+  if (restaurant && restaurant.isOpen === false) {
+    return "restaurant closed";
+  }
+  const existing = currentCart.items.find((item) => item.dishId === dish.id);
+  const existingQuantity =
+    existing && typeof existing.quantity === "number" ? existing.quantity : 0;
+  if (existingQuantity >= MAX_QUANTITY) {
+    return "quantity: must be at most 10";
+  }
+  return "";
+}
+
+function renderMenuDishes() {
+  if (!hasFullUi || !elements.menuDishes) {
+    return;
+  }
+  elements.menuDishes.replaceChildren();
+  if (activeDishes.length === 0) {
+    const empty = makeNode(
+      "li",
+      "state-card",
+      "No dishes are available for this restaurant.",
+    );
+    elements.menuDishes.append(empty);
+    return;
+  }
+
+  for (const dish of activeDishes) {
+    const reason = dishBlockReason(dish, activeRestaurant);
+    const card = makeNode(
+      "li",
+      `dish-card${reason ? " is-blocked" : ""}`,
+    );
+    const art = makeNode("span", "dish-art");
+    art.dataset.cuisine = CUISINE_ART_THEME[activeRestaurant?.cuisine] || "default";
+    art.setAttribute("aria-hidden", "true");
+    const copy = makeNode("div", "dish-card-copy");
+    const top = makeNode("div", "dish-topline");
+    const title = makeNode(
+      "h3",
+      "",
+      typeof dish.name === "string" ? dish.name : "Dish",
+    );
+    const price = makeNode("span", "dish-price", formatRupees(dish.price));
+    top.append(title, price);
+    copy.append(top);
+
+    const tags = makeNode("div", "dish-tags");
+    tags.append(
+      makeNode("span", "pill", DIET_LABELS[dish.diet] || dish.diet || "—"),
+    );
+    tags.append(
+      makeNode(
+        "span",
+        "pill",
+        dish.jainFriendly === true ? "Jain-friendly" : "Not Jain-friendly",
+      ),
+    );
+    copy.append(tags);
+
+    const spice =
+      typeof dish.spiceLevel === "number" ? `${dish.spiceLevel}/5` : "—";
+    const prep =
+      typeof dish.prepMinutes === "number"
+        ? `${dish.prepMinutes} min`
+        : "—";
+    copy.append(
+      makeNode(
+        "p",
+        "dish-meta",
+        `Spice ${spice} · Prep ${prep} · Rating ${formatRating(dish.rating)} · Allergens: ${formatAllergenList(dish.allergens)}`,
+      ),
+    );
+
+    if (reason) {
+      copy.append(makeNode("p", "dish-blocked-reason", reason));
+    }
+
+    const button = makeNode(
+      "button",
+      "button primary",
+      reason ? "Unavailable" : "Add to cart",
+    );
+    button.type = "button";
+    button.disabled = Boolean(reason) || cartBusy || busy || !connected;
+    if (reason) {
+      button.title = reason;
+    }
+    if (!reason) {
+      on(button, "click", () => {
+        void addDishToCart(dish);
+      });
+    }
+    copy.append(button);
+    card.append(art, copy);
+    elements.menuDishes.append(card);
+  }
+}
+
+async function addDishToCart(dish) {
+  if (
+    !hasFullUi ||
+    !connected ||
+    !dish ||
+    typeof dish.id !== "string" ||
+    cartBusy ||
+    busy
+  ) {
+    return;
+  }
+  cartBusy = true;
+  syncControls();
+  renderMenuDishes();
+  const dishName = typeof dish.name === "string" ? dish.name : "Item";
+  setMenuStatus(`Adding ${dishName}...`);
+  try {
+    const response = await fetch("/api/cart/items", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${currentToken}`,
+      },
+      body: JSON.stringify({ dishId: dish.id, quantity: 1 }),
+    });
+    const payload = await readJson(response);
+    if (!response.ok) {
+      if (response.status === 401) {
+        clearSession(SESSION_ENDED_MESSAGE);
+        return;
+      }
+      throw new ApiError(
+        errorFromPayload(payload, "Could not add item to cart"),
+        response.status,
+      );
+    }
+    renderCart(payload);
+    setCartStatus("Added to cart.");
+    setMenuStatus(`${dishName} added to cart.`);
+    showGlobalStatus(`${dishName} added to cart.`);
+  } catch (error) {
+    const text = errorMessage(error);
+    setCartStatus(text);
+    setMenuStatus(text);
+    showGlobalStatus(text);
+  } finally {
+    cartBusy = false;
+    syncControls();
+    if (activeRestaurant) {
+      renderMenuDishes();
+    }
+  }
+}
+
+async function updateCartItem(dishId, quantity) {
+  if (
+    !hasFullUi ||
+    !connected ||
+    typeof dishId !== "string" ||
+    cartBusy ||
+    busy
+  ) {
+    return;
+  }
+  if (!Number.isInteger(quantity) || quantity < 0 || quantity > MAX_QUANTITY) {
+    setCartStatus("Quantity must be between 0 and 10.");
+    return;
+  }
+  cartBusy = true;
+  syncControls();
+  setCartStatus(quantity === 0 ? "Removing item..." : "Updating cart...");
+  try {
+    const response = await fetch(
+      `/api/cart/items/${encodeURIComponent(dishId)}`,
+      {
+        method: "PUT",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${currentToken}`,
+        },
+        body: JSON.stringify({ quantity }),
+      },
+    );
+    const payload = await readJson(response);
+    if (!response.ok) {
+      if (response.status === 401) {
+        clearSession(SESSION_ENDED_MESSAGE);
+        return;
+      }
+      throw new ApiError(
+        errorFromPayload(payload, "Could not update cart"),
+        response.status,
+      );
+    }
+    renderCart(payload);
+    setCartStatus(quantity === 0 ? "Item removed." : "Cart updated.");
+    showGlobalStatus(quantity === 0 ? "Item removed." : "Cart updated.");
+  } catch (error) {
+    const text = errorMessage(error);
+    setCartStatus(text);
+    showGlobalStatus(text);
+  } finally {
+    cartBusy = false;
+    syncControls();
+    renderCart(currentCart);
+    if (activeRestaurant) {
+      renderMenuDishes();
+    }
+  }
+}
+
+async function clearCart() {
+  if (!hasFullUi || !connected || cartBusy || busy) {
+    return;
+  }
+  cartBusy = true;
+  syncControls();
+  setCartStatus("Clearing cart...");
+  try {
+    const response = await fetch("/api/cart", {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${currentToken}` },
+    });
+    const payload = await readJson(response);
+    if (!response.ok) {
+      if (response.status === 401) {
+        clearSession(SESSION_ENDED_MESSAGE);
+        return;
+      }
+      throw new ApiError(
+        errorFromPayload(payload, "Could not clear cart"),
+        response.status,
+      );
+    }
+    renderCart(payload);
+    setCartStatus("Cart cleared.");
+    showGlobalStatus("Cart cleared.");
+  } catch (error) {
+    setCartStatus(errorMessage(error));
+  } finally {
+    cartBusy = false;
+    syncControls();
+    renderCart(currentCart);
+    if (activeRestaurant) {
+      renderMenuDishes();
+    }
+  }
+}
+
+function openCartDrawer() {
+  if (!hasFullUi || !elements.cartDrawer) {
+    return;
+  }
+  lastCartFocus = document.activeElement;
+  cartIsOpen = true;
+  safeToggleClass(elements.cartDrawer, "is-open", true);
+  safeSetAttribute(elements.cartDrawer, "aria-hidden", "false");
+  netHidden(elements.cartBackdrop, false);
+  safeSetAttribute(elements.cartButton, "aria-expanded", "true");
+  safeToggleClass(document.body, "cart-open", true);
+  if (elements.cartClose && typeof elements.cartClose.focus === "function") {
+    elements.cartClose.focus();
+  }
+}
+
+async function reloadProfile() {
+  if (!hasFullUi || !connected || profileSaving || !currentToken) {
+    return;
+  }
+  profileSaving = true;
+  syncControls();
+  setProfileStatus("Reloading profile...");
+  netHidden(elements.profileRetry, true);
+  try {
+    const profile = await fetchProfile(currentToken);
+    if (!connected) {
+      return;
+    }
+    currentProfile = profile;
+    renderProfile(profile);
+    setProfileStatus("Profile loaded.");
+    setProfileViewStatus("Profile loaded.");
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      clearSession(SESSION_ENDED_MESSAGE);
+      return;
+    }
+    setProfileStatus(errorMessage(error));
+    netHidden(elements.profileRetry, false);
+  } finally {
+    profileSaving = false;
+    syncControls();
+  }
+}
+
+async function handleProfileSubmit(event) {
+  event.preventDefault();
+  if (!hasFullUi || !connected || profileSaving || busy) {
+    return;
+  }
+  const diet = elements.profileDietSelect.value;
+  const city = elements.profileCitySelect.value;
+  const budgetText = elements.profileBudgetInput.value.trim();
+  const budget = Number(budgetText);
+  if (!DIET_LABELS[diet]) {
+    setProfileStatus("Choose a valid diet.");
+    return;
+  }
+  if (!CITIES.includes(city)) {
+    setProfileStatus("Choose a valid city.");
+    return;
+  }
+  if (
+    budgetText === "" ||
+    !Number.isInteger(budget) ||
+    budget < 1 ||
+    budget > 100000
+  ) {
+    setProfileStatus("Budget must be a whole number between 1 and 100000.");
+    return;
+  }
+  const allergens = Array.from(
+    elements.profileAllergensOptions.querySelectorAll(
+      'input[type="checkbox"]:checked',
+    ),
+  )
+    .map((checkbox) => checkbox.value)
+    .filter((value) => ALLERGENS.includes(value));
+
+  const previousCity = currentProfile ? currentProfile.city : "";
+  profileSaving = true;
+  syncControls();
+  setProfileStatus("Saving profile...");
+  setProfileViewStatus("Saving profile...");
+  try {
+    const response = await fetch("/api/profile", {
+      method: "PUT",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${currentToken}`,
+      },
+      body: JSON.stringify({ diet, city, budget, allergens }),
+    });
+    const payload = await readJson(response);
+    if (!response.ok) {
+      if (response.status === 401) {
+        clearSession(SESSION_ENDED_MESSAGE);
+        return;
+      }
+      throw new ApiError(
+        errorFromPayload(payload, "Could not save profile"),
+        response.status,
+      );
+    }
+    currentProfile = payload;
+    renderProfile(payload);
+    setProfileStatus("Profile saved.");
+    setProfileViewStatus("Profile saved.");
+    netHidden(elements.profileRetry, true);
+    showGlobalStatus("Profile saved.");
+    resetCartPreview();
+    if (elements.citySelect && CITIES.includes(payload.city)) {
+      elements.citySelect.value = payload.city;
+    }
+    if (activeRestaurant) {
+      renderMenuDishes();
+    }
+    if (
+      typeof payload.city === "string" &&
+      payload.city !== previousCity &&
+      connected
+    ) {
+      void loadRestaurants();
+    }
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      clearSession(SESSION_ENDED_MESSAGE);
+      return;
+    }
+    const text = errorMessage(error);
+    setProfileStatus(text);
+    setProfileViewStatus(text);
+    netHidden(elements.profileRetry, false);
+  } finally {
+    profileSaving = false;
+    syncControls();
+  }
+}
+
+function stopTrackPollingIfLeaving(view) {
+  if (view !== "track") {
+    stopTrackPolling();
+  }
+}
+
+function scheduleTrackPoll() {
+  stopTrackPolling();
+  if (
+    !hasFullUi ||
+    !connected ||
+    !trackedOrderId ||
+    document.body.dataset.view !== "track"
+  ) {
+    return;
+  }
+  trackTimer = setTimeout(() => {
+    trackTimer = null;
+    void loadTrackedOrder(false);
+  }, TRACK_POLL_MS);
+}
+
+function renderTrackedOrder(order) {
+  if (!hasFullUi || !order || typeof order !== "object") {
+    return;
+  }
+  const status =
+    typeof order.status === "string" ? order.status : "PLACED";
+  const statusText = ORDER_STATUS_LABELS[status] || status;
+  const orderId = typeof order.id === "string" ? order.id : trackedOrderId;
+  netStatus(elements.trackOrderIdLabel, orderId || "Order");
+  if (elements.trackStatusBadge) {
+    elements.trackStatusBadge.textContent = statusText;
+    elements.trackStatusBadge.className = `status-badge${
+      status === "CANCELLED"
+        ? " is-cancelled"
+        : status === "DELIVERED"
+          ? " is-delivered"
+          : ""
+    }`;
+  }
+
+  if (elements.trackTimeline) {
+    elements.trackTimeline.replaceChildren();
+    const steps =
+      status === "CANCELLED" ? ["PLACED", "CANCELLED"] : ORDER_STEPS;
+    const activeIndex =
+      status === "CANCELLED" ? 1 : ORDER_STEPS.indexOf(status);
+    steps.forEach((step, index) => {
+      const isDone = status === "CANCELLED" ? true : index <= activeIndex;
+      const isCurrent =
+        status === "CANCELLED" ? index === 1 : index === activeIndex;
+      const item = makeNode(
+        "li",
+        `timeline-step${isDone ? " is-done" : ""}${
+          isCurrent ? " is-current" : ""
+        }`,
+        ORDER_STATUS_LABELS[step] || step,
+      );
+      if (isCurrent) {
+        safeSetAttribute(item, "aria-current", "step");
+      }
+      elements.trackTimeline.append(item);
+    });
+  }
+
+  if (elements.trackItems) {
+    elements.trackItems.replaceChildren();
+    const items = Array.isArray(order.items) ? order.items : [];
+    if (items.length === 0) {
+      elements.trackItems.append(makeNode("li", "", "No item details available."));
+    } else {
+      for (const item of items) {
+        if (!item || typeof item !== "object") {
+          continue;
+        }
+        const itemName =
+          typeof item.name === "string" ? item.name : "Item";
+        const quantity =
+          typeof item.quantity === "number" ? item.quantity : 0;
+        const lineTotal =
+          typeof item.lineTotal === "number"
+            ? formatRupees(item.lineTotal)
+            : formatRupees(
+                typeof item.price === "number"
+                  ? item.price * quantity
+                  : undefined,
+              );
+        elements.trackItems.append(
+          makeNode("li", "", `${itemName} × ${quantity} — ${lineTotal}`),
+        );
+      }
+    }
+  }
+
+  netStatus(elements.trackTotal, formatRupees(order.total));
+  netStatus(
+    elements.trackEta,
+    typeof order.etaMinutes === "number"
+      ? `${order.etaMinutes} min`
+      : "—",
+  );
+  const restaurantName =
+    typeof order.restaurantId === "string"
+      ? restaurantNameById.get(order.restaurantId) || order.restaurantId
+      : "—";
+  netStatus(elements.trackRestaurant, restaurantName);
+  netHidden(elements.trackContent, false);
+  netHidden(elements.trackError, true);
+}
+
+async function loadTrackedOrder(showLoading) {
+  if (!hasFullUi || !connected || !trackedOrderId || trackBusy) {
+    return;
+  }
+  const requestId = (trackRequestId += 1);
+  trackBusy = true;
+  syncControls();
+  if (showLoading) {
+    setTrackStatus("Loading order...");
+  }
+  netHidden(elements.trackError, true);
+  let succeeded = false;
+  try {
+    const response = await fetch(
+      `/api/orders/${encodeURIComponent(trackedOrderId)}`,
+      {
+        headers: { authorization: `Bearer ${currentToken}` },
+      },
+    );
+    const payload = await readJson(response);
+    if (requestId !== trackRequestId || !connected) {
+      return;
+    }
+    if (!response.ok) {
+      if (response.status === 401) {
+        clearSession(SESSION_ENDED_MESSAGE);
+        return;
+      }
+      throw new ApiError(
+        errorFromPayload(payload, "Could not load order"),
+        response.status,
+      );
+    }
+    renderTrackedOrder(payload);
+    const label =
+      ORDER_STATUS_LABELS[payload && payload.status] ||
+      (payload && payload.status) ||
+      "Updated";
+    setTrackStatus(`Order status: ${label}. Updates every 5 seconds.`);
+    succeeded = true;
+  } catch (error) {
+    if (requestId !== trackRequestId) {
+      return;
+    }
+    if (error instanceof ApiError && error.status === 401) {
+      clearSession(SESSION_ENDED_MESSAGE);
+      return;
+    }
+    const text = errorMessage(error);
+    setTrackStatus("");
+    netStatus(elements.trackErrorText, text);
+    netHidden(elements.trackError, false);
+  } finally {
+    if (requestId === trackRequestId) {
+      trackBusy = false;
+      syncControls();
+      if (succeeded && connected) {
+        scheduleTrackPoll();
+      }
+    }
+  }
+}
+
+function renderOrderHistory(orders) {
+  if (!elements.historyList) {
+    return;
+  }
+  elements.historyList.replaceChildren();
+  if (!Array.isArray(orders) || orders.length === 0) {
+    const empty = document.createElement("li");
+    empty.className = "empty";
+    empty.textContent = "No orders yet. Place an order with Genie to see it here.";
+    elements.historyList.append(empty);
+    return;
+  }
+  for (const order of orders) {
+    if (!order || typeof order !== "object" || typeof order.id !== "string") {
+      continue;
+    }
+    const item = document.createElement("li");
+    item.className = "history-item";
+    const summary = document.createElement("div");
+    summary.className = "history-summary";
+    const title = makeNode(
+      "strong",
+      "history-order-id",
+      order.id,
+    );
+    const status =
+      typeof order.status === "string" && ORDER_STATUS_LABELS[order.status]
+        ? ORDER_STATUS_LABELS[order.status]
+        : "Placed";
+    const meta = makeNode(
+      "span",
+      "history-meta",
+      `${status} - ${formatRupees(order.total)} - ${order.items?.length ?? 0} item(s)`,
+    );
+    const placed = makeNode(
+      "span",
+      "history-date",
+      typeof order.placedAt === "string" ? order.placedAt : "",
+    );
+    summary.append(title, meta, placed);
+    const button = makeNode("button", "text-button", "Track");
+    button.type = "button";
+    safeSetAttribute(button, "aria-label", `Track order ${order.id}`);
+    on(button, "click", () => {
+      trackedOrderId = order.id;
+      sessionStorage.setItem(ORDER_KEY, order.id);
+      if (elements.trackOrderId) {
+        elements.trackOrderId.value = order.id;
+      }
+      void loadTrackedOrder(true);
+    });
+    item.append(summary, button);
+    elements.historyList.append(item);
+  }
+}
+
+async function loadOrderHistory() {
+  if (!connected || !hasFullUi || !elements.historyList) {
+    return;
+  }
+  const requestId = historyRequestId + 1;
+  historyRequestId = requestId;
+  if (elements.historyStatus) {
+    elements.historyStatus.textContent = "Loading order history...";
+  }
+  try {
+    const response = await fetch("/api/orders", {
+      headers: { authorization: `Bearer ${currentToken}` },
+    });
+    const payload = await readJson(response);
+    if (!response.ok) {
+      throw new ApiError(
+        errorFromPayload(payload, "Could not load order history"),
+        response.status,
+      );
+    }
+    if (requestId !== historyRequestId || !connected) {
+      return;
+    }
+    const orders = Array.isArray(payload) ? payload : [];
+    renderOrderHistory(orders);
+    if (elements.historyStatus) {
+      elements.historyStatus.textContent =
+        orders.length === 0
+          ? "No orders yet."
+          : `${orders.length} ${orders.length === 1 ? "order" : "orders"} found.`;
+    }
+  } catch (error) {
+    if (requestId !== historyRequestId) {
+      return;
+    }
+    if (error instanceof ApiError && error.status === 401) {
+      showSessionEnded();
+      return;
+    }
+    if (elements.historyStatus) {
+      elements.historyStatus.textContent = errorMessage(error);
+    }
+  }
+}
+
+async function handleTrackSubmit(event) {
+  event.preventDefault();
+  if (!hasFullUi || trackBusy) {
+    return;
+  }
+  const value = elements.trackOrderId
+    ? elements.trackOrderId.value.trim()
+    : "";
+  if (!value) {
+    setTrackStatus("Enter an order ID to track.");
+    return;
+  }
+  if (!connected) {
+    setTrackStatus("Start demo or connect a token to track an order.");
+    return;
+  }
+  trackedOrderId = value;
+  sessionStorage.setItem(ORDER_KEY, value);
+  netHidden(elements.trackContent, true);
+  await loadTrackedOrder(true);
+}
+
+function setView(view) {
+  if (!hasFullUi) {
+    return;
+  }
+  const allowed = ["discover", "genie", "track", "profile"];
+  const target = allowed.includes(view) ? view : "discover";
+  stopTrackPollingIfLeaving(target);
+  document.body.dataset.view = target;
+
+  const panels = document.querySelectorAll("[data-view-panel]");
+  for (const panel of panels) {
+    if (target === "genie") {
+      if (panel.dataset.viewPanel === "discover") {
+        panel.hidden = false;
+      } else {
+        panel.hidden = true;
+      }
+    } else {
+      panel.hidden = panel.dataset.viewPanel !== target;
+    }
+  }
+
+  const navButtons = document.querySelectorAll("[data-view-target]");
+  for (const button of navButtons) {
+    const active = button.dataset.viewTarget === target;
+    safeToggleClass(button, "is-active", active);
+    if (active) {
+      safeSetAttribute(button, "aria-current", "page");
+    } else if (typeof button.removeAttribute === "function") {
+      button.removeAttribute("aria-current");
+    }
+  }
+
+  if (target === "track") {
+    if (connected) {
+      void loadOrderHistory();
+    }
+    if (trackedOrderId && connected) {
+      void loadTrackedOrder(true);
+    } else if (!trackedOrderId) {
+      setTrackStatus(
+        connected
+          ? "Enter an order ID to start tracking."
+          : "Start demo or connect a token to track an order.",
+      );
+    }
+  }
+  if (target === "profile" && !connected) {
+    setProfileViewStatus(
+      "Start demo or connect a token to view and edit your profile.",
+    );
+  }
+}
+
+function resetDiscoveryFilters(includeSearch) {
+  if (!hasFullUi) {
+    return;
+  }
+  if (elements.filtersForm) {
+    const all = elements.filtersForm.querySelector(
+      'input[name="dietFilter"][value="all"]',
+    );
+    if (all) {
+      all.checked = true;
+    }
+  }
+  if (elements.filterPrice) {
+    elements.filterPrice.value = "";
+  }
+  if (elements.filterRating) {
+    elements.filterRating.value = "";
+  }
+  if (elements.filterEta) {
+    elements.filterEta.value = "";
+  }
+  if (elements.filterOpen) {
+    elements.filterOpen.checked = false;
+  }
+  if (includeSearch) {
+    if (elements.searchInput) {
+      elements.searchInput.value = "";
+    }
+    activeCuisine = "";
+    renderCuisineChips();
+  }
+  if (connected) {
+    void loadRestaurants();
+  }
+}
+
+function setupVoiceInput() {
+  if (!hasFullUi || !elements.micButton) {
+    return;
+  }
+  const Recognition =
+    globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition;
+  if (typeof Recognition !== "function") {
+    elements.micButton.hidden = true;
+    return;
+  }
+  elements.micButton.hidden = false;
+  updateMicButton();
+  on(elements.micButton, "click", () => {
+    if (voiceListening && voiceRecognition) {
+      if (typeof voiceRecognition.stop === "function") {
+        voiceRecognition.stop();
+      }
+      return;
+    }
+    if (!connected) {
+      setChatStatus("Start demo or connect a token to chat.");
+      return;
+    }
+    if (busy) {
+      return;
+    }
+    try {
+      const recognition = new Recognition();
+      voiceRecognition = recognition;
+      voiceListening = true;
+      updateMicButton();
+      recognition.lang = "en-IN";
+      recognition.interimResults = false;
+      recognition.maxAlternatives = 1;
+      recognition.onresult = (event) => {
+        const results = event && event.results ? event.results : [];
+        const result = results.length > 0 ? results[results.length - 1] : null;
+        const transcript =
+          result &&
+          result[0] &&
+          typeof result[0].transcript === "string"
+            ? result[0].transcript
+            : "";
+        if (transcript) {
+          elements.messageInput.value = transcript;
+          elements.messageInput.focus();
+          setChatStatus("Voice input captured. Review and send.");
+        }
+      };
+      recognition.onerror = () => {
+        voiceRecognition = null;
+        voiceListening = false;
+        updateMicButton();
+        setChatStatus("Voice input was not available. Please type instead.");
+      };
+      recognition.onend = () => {
+        voiceRecognition = null;
+        voiceListening = false;
+        updateMicButton();
+        if (connected && chatStatusText() === "Listening...") {
+          setChatStatus("Genie is ready.");
+        }
+      };
+      setChatStatus("Listening...");
+      recognition.start();
+    } catch {
+      voiceRecognition = null;
+      voiceListening = false;
+      updateMicButton();
+      setChatStatus("Voice input was not available. Please type instead.");
+    }
+  });
+}
+
+function chatStatusText() {
+  return elements.chatStatus ? elements.chatStatus.textContent : "";
+}
+
+function buildAllergenOptions() {
+  if (!hasFullUi || !elements.profileAllergensOptions) {
+    return;
+  }
+  elements.profileAllergensOptions.replaceChildren();
+  for (const allergen of ALLERGENS) {
+    const label = makeNode("label", "allergen-option");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.name = "allergens";
+    input.value = allergen;
+    const text = makeNode(
+      "span",
+      "",
+      ALLERGEN_LABELS[allergen] || allergen,
+    );
+    label.append(input, text);
+    elements.profileAllergensOptions.append(label);
+  }
+}
+
+function setupUi() {
+  buildAllergenOptions();
+  renderCuisineChips();
+  setupVoiceInput();
+
+  elements.citySelect.value = "Bengaluru";
+  elements.profileCitySelect.value = "Bengaluru";
+  setProfileViewStatus(
+    "Start demo or connect a token to view and edit your profile.",
+  );
+  setTrackStatus("Enter an order ID to start tracking.");
+  setRestaurantStatus(
+    "Start demo or connect a token to discover restaurants.",
+  );
+  netHidden(elements.connectionCard, false);
+  netHidden(elements.profileForm, true);
+  netHidden(elements.profileRetry, true);
+  netHidden(elements.chatErrorRetry, true);
+  netHidden(elements.cartBackdrop, true);
+
+  const storedOrder = sessionStorage.getItem(ORDER_KEY);
+  if (storedOrder) {
+    elements.trackOrderId.value = storedOrder;
+    trackedOrderId = storedOrder;
+  }
+
+  on(elements.searchForm, "submit", (event) => {
+    event.preventDefault();
+    if (!connected) {
+      setView("discover");
+      setRestaurantStatus(
+        "Start demo or connect a token to search restaurants.",
+      );
+      if (elements.startDemo && typeof elements.startDemo.focus === "function") {
+        elements.startDemo.focus();
+      }
+      return;
+    }
+    setView("discover");
+    void loadRestaurants();
+  });
+
+  on(elements.citySelect, "change", () => {
+    if (connected) {
+      setView("discover");
+      void loadRestaurants();
+    } else {
+      setRestaurantStatus(
+        "Start demo or connect a token to discover restaurants.",
+      );
+    }
+  });
+
+  on(elements.filtersForm, "submit", (event) => {
+    event.preventDefault();
+    if (connected) {
+      void loadRestaurants();
+    }
+  });
+  on(elements.filtersForm, "change", () => {
+    if (connected) {
+      void loadRestaurants();
+    }
+  });
+  on(elements.filtersClear, "click", () => {
+    resetDiscoveryFilters(true);
+  });
+  on(elements.restaurantReset, "click", () => {
+    resetDiscoveryFilters(true);
+  });
+  on(elements.restaurantRetry, "click", () => {
+    void loadRestaurants();
+  });
+  on(elements.clearCuisine, "click", () => {
+    activeCuisine = "";
+    renderCuisineChips();
+    if (connected) {
+      void loadRestaurants();
+    }
+  });
+
+  on(elements.menuBack, "click", () => {
+    closeMenuView();
+    if (elements.restaurantSection && typeof elements.restaurantSection.scrollIntoView === "function") {
+      elements.restaurantSection.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
+    }
+  });
+  on(elements.menuRetry, "click", () => {
+    if (activeRestaurant) {
+      void loadMenu(activeRestaurant, true);
+    }
+  });
+
+  on(elements.cartButton, "click", () => {
+    if (cartIsOpen) {
+      closeCartDrawer();
+    } else {
+      openCartDrawer();
+    }
+  });
+  on(elements.cartClose, "click", closeCartDrawer);
+  on(elements.cartBackdrop, "click", closeCartDrawer);
+  on(elements.cartClear, "click", () => {
+    void clearCart();
+  });
+  on(elements.cartAskGenie, "click", () => {
+    if (!connected || busy) {
+      return;
+    }
+    closeCartDrawer();
+    if (window.innerWidth <= 980) {
+      setView("genie");
+    }
+    elements.messageInput.value = "Preview my order.";
+    if (elements.chatForm) {
+      elements.chatForm.requestSubmit();
+    }
+  });
+  on(elements.cartPreviewAction, "click", () => {
+    void previewCartOrder();
+  });
+  on(elements.cartConfirm, "click", () => {
+    void confirmPreviewedOrder();
+  });
+  on(document, "keydown", (event) => {
+    if (event.key === "Escape" && cartIsOpen) {
+      closeCartDrawer();
+    }
+  });
+
+  on(elements.profileForm, "submit", (event) => {
+    void handleProfileSubmit(event);
+  });
+  on(elements.profileRetry, "click", () => {
+    void reloadProfile();
+  });
+
+  on(elements.trackForm, "submit", (event) => {
+    void handleTrackSubmit(event);
+  });
+  on(elements.trackRetry, "click", () => {
+    if (trackedOrderId) {
+      void loadTrackedOrder(true);
+    }
+  });
+  on(elements.historyRefresh, "click", () => {
+    if (connected) {
+      void loadOrderHistory();
+    } else {
+      setTrackStatus("Start demo or connect a token to view order history.");
+    }
+  });
+
+  on(elements.heroTalkGenie, "click", () => {
+    if (!connected) {
+      setChatStatus("Start demo or connect a token to chat.");
+      if (elements.startDemo && typeof elements.startDemo.scrollIntoView === "function") {
+        elements.startDemo.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
+      }
+      if (elements.startDemo && typeof elements.startDemo.focus === "function") {
+        elements.startDemo.focus();
+      }
+      return;
+    }
+    if (window.innerWidth <= 980) {
+      setView("genie");
+    }
+    if (elements.messageInput && typeof elements.messageInput.focus === "function") {
+      elements.messageInput.focus();
+    }
+  });
+  on(elements.heroBrowse, "click", () => {
+    setView("discover");
+    if (elements.restaurantSection && typeof elements.restaurantSection.scrollIntoView === "function") {
+      elements.restaurantSection.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
+    }
+    if (!connected) {
+      setRestaurantStatus(
+        "Start demo or connect a token to discover restaurants.",
+      );
+    }
+  });
+
+  const navButtons = document.querySelectorAll("[data-view-target]");
+  for (const button of navButtons) {
+    on(button, "click", () => {
+      const target = button.dataset.viewTarget;
+      setView(target);
+      if (target === "genie" && connected && !busy) {
+        if (elements.messageInput && typeof elements.messageInput.focus === "function") {
+          elements.messageInput.focus();
+        }
+      }
+      if (target === "discover" && activeRestaurant) {
+        closeMenuView();
+      }
+    });
+  }
+
+  const promptButtons = document.querySelectorAll("[data-prompt]");
+  for (const button of promptButtons) {
+    on(button, "click", () => {
+      const prompt = button.dataset.prompt || "";
+      if (!connected) {
+        setChatStatus("Start demo or connect a token to chat.");
+        return;
+      }
+      if (busy) {
+        return;
+      }
+      elements.messageInput.value = prompt;
+      if (elements.chatForm) {
+        elements.chatForm.requestSubmit();
+      }
+    });
+  }
+
+  const brand = document.querySelector(".brand");
+  on(brand, "click", (event) => {
+    event.preventDefault();
+    setView("discover");
+    window.scrollTo({ top: 0, behavior: scrollBehavior() });
+  });
 }
 
 async function activateSession(tokenValue) {
@@ -307,6 +2816,8 @@ async function activateSession(tokenValue) {
   sessionStorage.setItem(TOKEN_KEY, tokenValue);
   connected = true;
   history = [];
+  currentProfile = profile;
+  lastChatMessage = "";
   renderProfile(profile);
   renderTrace([]);
   renderCart(null);
@@ -314,9 +2825,122 @@ async function activateSession(tokenValue) {
   setAuthStatus("Connected.");
   setChatStatus("Genie is ready.");
   setCartStatus("");
+  setChatRetryVisible(false);
+
+  if (hasFullUi) {
+    if (profile && CITIES.includes(profile.city)) {
+      elements.citySelect.value = profile.city;
+    }
+    setProfileViewStatus("Profile loaded.");
+    setProfileStatus("");
+    syncProfileForm(profile);
+  }
+
   syncControls();
   await refreshCart();
+  if (hasFullUi && connected) {
+    await loadRestaurants();
+    await loadOrderHistory();
+  }
   return true;
+}
+
+async function submitAuth(mode) {
+  if (busy || !elements.authForm) {
+    return;
+  }
+  const email =
+    elements.authEmail && typeof elements.authEmail.value === "string"
+      ? elements.authEmail.value.trim()
+      : "";
+  const password =
+    elements.authPassword && typeof elements.authPassword.value === "string"
+      ? elements.authPassword.value
+      : "";
+  const address =
+    elements.authAddress && typeof elements.authAddress.value === "string"
+      ? elements.authAddress.value.trim()
+      : "";
+  const city =
+    elements.authCity && typeof elements.authCity.value === "string"
+      ? elements.authCity.value
+      : DEMO_PROFILE.city;
+  const diet =
+    elements.authDiet && typeof elements.authDiet.value === "string"
+      ? elements.authDiet.value
+      : DEMO_PROFILE.diet;
+  const budget = Number(elements.authBudget?.value ?? DEMO_PROFILE.budget);
+  if (!email || !password) {
+    setAuthFormStatus("Enter your email and password.");
+    return;
+  }
+  if (mode === "signup") {
+    if (password.length < 8) {
+      setAuthFormStatus("Password must be at least 8 characters.");
+      return;
+    }
+    if (address.length < 5) {
+      setAuthFormStatus("Enter a delivery address (at least 5 characters).");
+      return;
+    }
+    if (!Number.isInteger(budget) || budget < 1 || budget > 100000) {
+      setAuthFormStatus("Budget must be a whole number between 1 and 100000.");
+      return;
+    }
+  }
+  setBusy(true);
+  setAuthStatus(mode === "signup" ? "Creating account..." : "Logging in...");
+  setAuthFormStatus("");
+  try {
+    const body =
+      mode === "signup"
+        ? { email, password, address, city, diet, allergens: [], budget }
+        : { email, password };
+    const response = await fetch(
+      mode === "signup" ? "/api/auth/signup" : "/api/auth/login",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    );
+    const payload = await readJson(response);
+    if (!response.ok) {
+      throw new ApiError(
+        errorFromPayload(
+          payload,
+          mode === "signup"
+            ? "Could not create account"
+            : "Could not log in",
+        ),
+        response.status,
+      );
+    }
+    if (!payload || typeof payload.token !== "string" || !payload.token) {
+      throw new ApiError("Authentication response did not include a token", response.status);
+    }
+    const ok = await activateSession(payload.token);
+    if (ok) {
+      if (elements.authPassword) {
+        elements.authPassword.value = "";
+      }
+      setAuthFormStatus(
+        mode === "signup" ? "Account created and signed in." : "Logged in.",
+      );
+    }
+  } catch (error) {
+    const message = errorMessage(error);
+    setAuthStatus(message);
+    setAuthFormStatus(message);
+  } finally {
+    setBusy(false);
+  }
+}
+
+function setAuthFormStatus(text) {
+  if (elements.authFormStatus) {
+    elements.authFormStatus.textContent = text;
+  }
 }
 
 async function startDemo() {
@@ -383,23 +3007,26 @@ async function sendMessage(event) {
   }
 
   const outgoingHistory = history.slice(-HISTORY_LIMIT);
+  lastChatMessage = message;
   appendMessage("user", message);
   elements.messageInput.value = "";
   renderTrace([]);
+  setChatRetryVisible(false);
   setBusy(true);
   setChatStatus("Genie is thinking...");
 
   try {
-    const response = await fetch("/api/genie/chat", {
+    const response = await fetch("/api/genie/chat/stream", {
       method: "POST",
       headers: {
         "content-type": "application/json",
+        accept: "text/event-stream",
         authorization: `Bearer ${currentToken}`,
       },
       body: JSON.stringify({ message, history: outgoingHistory }),
     });
-    const payload = await readJson(response);
     if (!response.ok) {
+      const payload = await readJson(response);
       if (response.status === 401) {
         showSessionEnded();
         return;
@@ -410,33 +3037,141 @@ async function sendMessage(event) {
       );
     }
 
-    const reply =
-      payload &&
-      typeof payload.reply === "string" &&
-      payload.reply.length > 0
-        ? payload.reply
-        : "(No reply)";
-    appendMessage("assistant", reply);
-    renderTrace(payload ? payload.toolCalls : []);
+    let assistantParagraph = null;
+    let streamedReply = "";
+    let completed = null;
+    const liveTraces = [];
+    await consumeSse(response, (event) => {
+      if (!event || typeof event !== "object") {
+        return;
+      }
+      if (event.type === "start") {
+        setChatStatus("Genie is working...");
+        if (!assistantParagraph) {
+          assistantParagraph = appendStreamingMessage();
+        }
+        return;
+      }
+      if (event.type === "tool" && event.tool) {
+        liveTraces.push(event.tool);
+        renderTrace(liveTraces);
+        if (!assistantParagraph) {
+          assistantParagraph = appendStreamingMessage();
+        }
+        return;
+      }
+      if (event.type === "delta" && typeof event.text === "string") {
+        if (!assistantParagraph) {
+          assistantParagraph = appendStreamingMessage();
+        }
+        streamedReply += event.text;
+        assistantParagraph.textContent = streamedReply;
+        elements.messages.scrollTop = elements.messages.scrollHeight;
+        return;
+      }
+      if (event.type === "done") {
+        completed = event;
+        return;
+      }
+      if (event.type === "error") {
+        throw new ApiError(
+          typeof event.error === "string" && event.error
+            ? event.error
+            : "Genie request failed",
+          502,
+        );
+      }
+    });
+
+    if (!completed || typeof completed.reply !== "string") {
+      throw new ApiError("Genie stream ended before the reply completed", 502);
+    }
+    const reply = completed.reply.length > 0 ? completed.reply : "(No reply)";
+    if (!assistantParagraph) {
+      assistantParagraph = appendStreamingMessage();
+    }
+    assistantParagraph.textContent = reply;
+    renderTrace(Array.isArray(completed.toolCalls) ? completed.toolCalls : []);
     history.push({ role: "user", content: message });
     history.push({ role: "assistant", content: reply });
     history = history.slice(-HISTORY_LIMIT);
+    lastChatMessage = "";
     await refreshCart();
-    setChatStatus("Genie is ready.");
+    if (connected) {
+      setChatStatus("Genie is ready.");
+      if (hasFullUi) {
+        void loadOrderHistory();
+      }
+    }
   } catch (error) {
     appendMessage("notice", errorMessage(error));
     setChatStatus("Request failed. You can try again.");
+    if (hasFullUi) {
+      setChatRetryVisible(true);
+    }
   } finally {
     setBusy(false);
   }
 }
 
-function handleDisconnect() {
-  clearSession("Disconnected.");
+async function handleDisconnect() {
+  const token = currentToken;
+  clearSession("Signed out.");
+  if (!token) {
+    return;
+  }
+  try {
+    await fetch("/api/auth/logout", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+    });
+  } catch {
+    return;
+  }
+}
+
+on(elements.startDemo, "click", startDemo);
+on(elements.tokenForm, "submit", handleTokenConnect);
+on(elements.loginButton, "click", () => {
+  void submitAuth("login");
+});
+on(elements.signupButton, "click", () => {
+  void submitAuth("signup");
+});
+if (elements.authForm) {
+  on(elements.authForm, "submit", (event) => {
+    event.preventDefault();
+    void submitAuth("login");
+  });
+}
+on(elements.chatForm, "submit", sendMessage);
+on(elements.disconnectButton, "click", handleDisconnect);
+on(elements.messageInput, "keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    elements.chatForm.requestSubmit();
+  }
+});
+if (hasFullUi) {
+  on(elements.chatRetry, "click", () => {
+    if (!connected || busy || !lastChatMessage) {
+      return;
+    }
+    elements.messageInput.value = lastChatMessage;
+    if (elements.chatForm) {
+      elements.chatForm.requestSubmit();
+    }
+  });
 }
 
 async function init() {
+  if (hasFullUi) {
+    setupUi();
+  }
   syncControls();
+  if (hasFullUi) {
+    renderCart(null);
+  }
   const stored = sessionStorage.getItem(TOKEN_KEY);
   if (!stored) {
     return;
@@ -445,16 +3180,5 @@ async function init() {
   await activateSession(stored);
   setBusy(false);
 }
-
-elements.startDemo.addEventListener("click", startDemo);
-elements.tokenForm.addEventListener("submit", handleTokenConnect);
-elements.chatForm.addEventListener("submit", sendMessage);
-elements.disconnectButton.addEventListener("click", handleDisconnect);
-elements.messageInput.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.shiftKey) {
-    event.preventDefault();
-    elements.chatForm.requestSubmit();
-  }
-});
 
 init();

@@ -3,71 +3,463 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#170919" />
+    <meta
+      name="description"
+      content="Twiggy Genie — discover restaurants, explore menus, and order with a guardrail-safe food assistant."
+    />
     <title>Twiggy Genie</title>
     <link rel="stylesheet" href="/genie/style.css" />
   </head>
-  <body>
-    <header class="topbar">
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true">TG</span>
-        <div>
-          <h1>Twiggy Genie</h1>
-          <p class="tagline">Food ordering assistant with server-enforced guardrails</p>
-        </div>
-      </div>
-    </header>
+  <body data-view="discover">
+    <a class="skip-link" href="#main-content">Skip to main content</a>
 
-    <main class="layout">
-      <section class="panel setup-panel" aria-labelledby="setup-title">
-        <h2 id="setup-title">Connect</h2>
-        <p id="auth-status" class="status" role="status">
-          Start a demo or connect with your token.
-        </p>
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="brand" href="#view-discover" aria-label="Twiggy Genie home">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 48 48" role="img" aria-hidden="true">
+              <path
+                d="M26.2 5.4c7.6 2.1 14 8.4 15.8 16.1-1.5 9.7-9.3 17.5-19 19.3C15.6 39 7.6 31.8 6 24.2 5 16.3 9.8 8.7 17 5.8c2.9-1.2 6.2-.9 9.2-.4Z"
+                fill="currentColor"
+                opacity=".92"
+              />
+              <path
+                d="M29.5 10.9c-1.7 5-5.1 8.7-9.6 11.3-2 1.2-4 2.7-5.6 4.5 2.7.8 5.5.4 8.1-.9 4.6-2.3 7.8-6.3 9.4-11.1.4-1.4-.8-3.1-2.3-3.8Z"
+                fill="#3a123f"
+              />
+            </svg>
+          </span>
+          <span class="brand-copy">
+            <span class="brand-name">Twiggy Genie</span>
+            <span class="brand-tagline">Food discovery, thoughtfully guided</span>
+          </span>
+        </a>
 
-        <button id="start-demo" class="button primary" type="button">
-          Start demo
-        </button>
+        <div class="header-actions">
+          <label class="sr-only" for="city-select">Discovery city</label>
+          <select id="city-select" class="city-select" aria-label="Discovery city">
+            <option value="Bengaluru">Bengaluru</option>
+            <option value="Chennai">Chennai</option>
+            <option value="Delhi">Delhi</option>
+            <option value="Hyderabad">Hyderabad</option>
+            <option value="Mumbai">Mumbai</option>
+            <option value="Pune">Pune</option>
+          </select>
 
-        <form id="token-form" class="token-form">
-          <label for="token-input">Or paste a token</label>
-          <div class="input-row">
+          <form id="search-form" class="search-form" role="search">
+            <label class="sr-only" for="search-input">Search restaurants or cuisines</label>
+            <span class="search-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8" />
+                <path d="m16 16 4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+              </svg>
+            </span>
             <input
-              id="token-input"
-              name="token"
-              type="password"
+              id="search-input"
+              name="q"
+              type="search"
+              maxlength="100"
               autocomplete="off"
-              spellcheck="false"
-              placeholder="Bearer token"
+              placeholder="Search restaurants or cuisines"
             />
-            <button id="connect-button" class="button" type="submit">
-              Connect
-            </button>
-          </div>
-        </form>
+            <button id="search-button" class="search-submit" type="submit">Search</button>
+          </form>
 
-        <div id="profile-card" class="profile-card" hidden>
-          <h3>Your profile</h3>
-          <dl class="profile-grid">
-            <dt>Diet</dt>
-            <dd id="profile-diet">—</dd>
-            <dt>City</dt>
-            <dd id="profile-city">—</dd>
-            <dt>Budget</dt>
-            <dd id="profile-budget">—</dd>
-            <dt>Allergens</dt>
-            <dd id="profile-allergens">—</dd>
-          </dl>
-          <button id="disconnect-button" class="button subtle" type="button">
-            Disconnect
+          <button
+            id="cart-button"
+            class="cart-button"
+            type="button"
+            aria-controls="cart-drawer"
+            aria-expanded="false"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M3.5 4.5h2l1.9 9.4a2 2 0 0 0 2 1.6h7.4a2 2 0 0 0 1.9-1.4l1.5-5.4H6.2"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+              <circle cx="9.2" cy="19" r="1.4" fill="currentColor" />
+              <circle cx="17.3" cy="19" r="1.4" fill="currentColor" />
+            </svg>
+            <span class="cart-button-label">Cart</span>
+            <span id="cart-count" class="cart-count" aria-label="0 items in cart">0</span>
           </button>
         </div>
-      </section>
+      </div>
 
-      <section class="panel chat-panel" aria-labelledby="chat-title">
-        <h2 id="chat-title">Chat with Genie</h2>
-        <p id="chat-status" class="status" role="status">
-          Start demo or connect a token to chat.
-        </p>
+      <nav class="desktop-nav" aria-label="Primary navigation">
+        <button class="nav-item is-active" type="button" data-view-target="discover">Discover</button>
+        <button class="nav-item" type="button" data-view-target="genie">Genie</button>
+        <button class="nav-item" type="button" data-view-target="track">Track order</button>
+        <button class="nav-item" type="button" data-view-target="profile">Profile</button>
+      </nav>
+    </header>
+
+    <div class="workspace">
+      <main id="main-content" class="content-views">
+        <section id="view-discover" class="view" data-view-panel="discover" aria-labelledby="hero-title">
+          <div class="hero-card">
+            <div class="hero-copy">
+              <p class="eyebrow">Personalized food discovery</p>
+              <h1 id="hero-title" class="hero-title">Don't just order food. <span>Discover what you're craving.</span></h1>
+              <p class="hero-description">
+                Explore real restaurant menus, stay within your dietary preferences, and let Genie help
+                you build and preview an order with server-enforced guardrails.
+              </p>
+              <div class="hero-actions">
+                <button id="hero-talk-genie" class="button primary" type="button">Talk to Genie</button>
+                <button id="hero-browse" class="button secondary" type="button">Browse restaurants</button>
+              </div>
+              <p class="hero-note">Your profile, cart, and confirmations stay in sync with the backend.</p>
+            </div>
+            <div class="hero-art" aria-hidden="true">
+              <div class="hero-orbit hero-orbit-one"></div>
+              <div class="hero-orbit hero-orbit-two"></div>
+              <div class="hero-plate">
+                <span class="hero-plate-glow"></span>
+                <span class="hero-plate-mark">TG</span>
+              </div>
+              <div class="hero-lamp">
+                <span class="hero-lamp-flame"></span>
+              </div>
+            </div>
+          </div>
+
+          <section id="connection-card" class="connection-card" aria-labelledby="connect-title">
+            <div>
+              <p class="eyebrow">Session</p>
+              <h2 id="connect-title">Start with a guest profile</h2>
+              <p id="auth-status" class="status" role="status">
+                Start a demo or connect with your token.
+              </p>
+            </div>
+            <div class="connection-actions">
+              <button id="start-demo" class="button primary" type="button">Start demo</button>
+              <form id="token-form" class="token-form">
+                <label for="token-input">Or paste a bearer token</label>
+                <div class="input-row">
+                  <input
+                    id="token-input"
+                    name="token"
+                    type="password"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="Bearer token"
+                  />
+                  <button id="connect-button" class="button secondary" type="submit">Connect</button>
+                </div>
+              </form>
+              <form id="auth-form" class="auth-form" novalidate>
+                <h3>Create an account or log in</h3>
+                <div class="auth-grid">
+                  <label for="auth-email">Email
+                    <input id="auth-email" name="email" type="email" autocomplete="email" required placeholder="you@example.com" />
+                  </label>
+                  <label for="auth-password">Password
+                    <input id="auth-password" name="password" type="password" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters" />
+                  </label>
+                  <label for="auth-address">Delivery address
+                    <input id="auth-address" name="address" type="text" autocomplete="street-address" required placeholder="House, street, area" />
+                  </label>
+                  <label for="auth-city">City
+                    <select id="auth-city" name="city">
+                      <option value="Bengaluru">Bengaluru</option>
+                      <option value="Chennai">Chennai</option>
+                      <option value="Delhi">Delhi</option>
+                      <option value="Hyderabad">Hyderabad</option>
+                      <option value="Mumbai">Mumbai</option>
+                      <option value="Pune">Pune</option>
+                    </select>
+                  </label>
+                  <label for="auth-diet">Diet
+                    <select id="auth-diet" name="diet">
+                      <option value="veg">Veg</option>
+                      <option value="jain">Jain</option>
+                      <option value="eggetarian">Eggetarian</option>
+                      <option value="nonveg">Non-veg</option>
+                    </select>
+                  </label>
+                  <label for="auth-budget">Budget (INR)
+                    <input id="auth-budget" name="budget" type="number" min="1" max="100000" step="1" value="600" />
+                  </label>
+                </div>
+                <p id="auth-form-status" class="status" role="status"></p>
+                <div class="form-actions">
+                  <button id="login-button" class="button secondary" type="button">Log in</button>
+                  <button id="signup-button" class="button primary" type="button">Create account</button>
+                </div>
+              </form>
+            </div>
+          </section>
+
+          <section class="cuisine-section" aria-labelledby="cuisines-title">
+            <div class="section-heading">
+              <div>
+                <p class="eyebrow">Explore by flavor</p>
+                <h2 id="cuisines-title">Popular cuisines</h2>
+              </div>
+              <button id="clear-cuisine" class="text-button" type="button" hidden>Show all cuisines</button>
+            </div>
+            <div id="cuisine-chips" class="cuisine-chips" role="group" aria-label="Filter by cuisine"></div>
+          </section>
+
+          <section id="restaurants-section" class="restaurant-section" aria-labelledby="restaurants-title">
+            <div class="section-heading">
+              <div>
+                <p class="eyebrow">Real catalog</p>
+                <h2 id="restaurants-title">Discover restaurants</h2>
+              </div>
+              <p id="restaurant-summary" class="section-meta" aria-live="polite"></p>
+            </div>
+
+            <form id="filters-form" class="filter-bar" aria-label="Restaurant filters">
+              <fieldset class="filter-group diet-filter-group">
+                <legend>Diet</legend>
+                <label class="chip-radio">
+                  <input type="radio" name="dietFilter" value="all" checked />
+                  <span>All</span>
+                </label>
+                <label class="chip-radio">
+                  <input type="radio" name="dietFilter" value="veg" />
+                  <span>Veg</span>
+                </label>
+                <label class="chip-radio">
+                  <input type="radio" name="dietFilter" value="nonveg" />
+                  <span>Non-veg</span>
+                </label>
+                <label class="chip-radio">
+                  <input type="radio" name="dietFilter" value="jain" />
+                  <span>Jain</span>
+                </label>
+                <label class="chip-radio">
+                  <input type="radio" name="dietFilter" value="egg" />
+                  <span>Egg</span>
+                </label>
+              </fieldset>
+
+              <div class="filter-field">
+                <label for="filter-price">Price band</label>
+                <select id="filter-price" name="priceBand">
+                  <option value="">Any price</option>
+                  <option value="1">Band 1</option>
+                  <option value="2">Band 2</option>
+                  <option value="3">Band 3</option>
+                </select>
+              </div>
+
+              <div class="filter-field">
+                <label for="filter-rating">Minimum rating</label>
+                <select id="filter-rating" name="minRating">
+                  <option value="">Any rating</option>
+                  <option value="4">4.0+</option>
+                  <option value="4.5">4.5+</option>
+                </select>
+              </div>
+
+              <div class="filter-field">
+                <label for="filter-eta">Maximum ETA</label>
+                <select id="filter-eta" name="maxEta">
+                  <option value="">Any ETA</option>
+                  <option value="30">30 min</option>
+                  <option value="60">60 min</option>
+                  <option value="90">90 min</option>
+                  <option value="120">120 min</option>
+                </select>
+              </div>
+
+              <label class="toggle-field">
+                <input id="filter-open" name="openOnly" type="checkbox" />
+                <span>Open now</span>
+              </label>
+
+              <button id="filters-clear" class="text-button" type="button">Clear filters</button>
+            </form>
+
+            <p id="restaurant-status" class="status" role="status"></p>
+            <div id="restaurant-loading" class="state-card loading-card" hidden>
+              <span class="spinner" aria-hidden="true"></span>
+              <p>Loading restaurants...</p>
+            </div>
+            <div id="restaurant-empty" class="state-card" hidden>
+              <h3>No restaurants match these filters</h3>
+              <p>Try another cuisine, price band, or rating, or clear the filters to see more options.</p>
+              <button id="restaurant-reset" class="button secondary" type="button">Reset filters</button>
+            </div>
+            <div id="restaurant-error" class="state-card error-card" hidden>
+              <h3>We could not load restaurants</h3>
+              <p id="restaurant-error-text"></p>
+              <button id="restaurant-retry" class="button secondary" type="button">Retry</button>
+            </div>
+            <div id="restaurant-grid" class="restaurant-grid" aria-live="polite"></div>
+          </section>
+
+          <section id="menu-section" class="menu-section" aria-labelledby="menu-title" hidden>
+            <button id="menu-back" class="text-button back-button" type="button">Back to restaurants</button>
+            <div class="menu-header">
+              <div>
+                <p class="eyebrow">Menu</p>
+                <h2 id="menu-title">Restaurant menu</h2>
+                <p id="menu-meta" class="section-meta"></p>
+                <p id="menu-description" class="menu-description"></p>
+              </div>
+              <div id="menu-badges" class="menu-badges"></div>
+            </div>
+            <p id="menu-status" class="status" role="status"></p>
+            <div id="menu-loading" class="state-card loading-card" hidden>
+              <span class="spinner" aria-hidden="true"></span>
+              <p>Loading menu...</p>
+            </div>
+            <div id="menu-error" class="state-card error-card" hidden>
+              <h3>We could not load this menu</h3>
+              <p id="menu-error-text"></p>
+              <button id="menu-retry" class="button secondary" type="button">Retry</button>
+            </div>
+            <ul id="menu-dishes" class="menu-dishes"></ul>
+          </section>
+        </section>
+
+        <section id="view-track" class="view" data-view-panel="track" aria-labelledby="track-title" hidden>
+          <div class="view-card">
+            <p class="eyebrow">Order updates</p>
+            <h2 id="track-title">Track your order</h2>
+            <p class="view-description">Updates every 5 seconds.</p>
+            <form id="track-form" class="track-form">
+              <label for="track-order-id">Order ID</label>
+              <div class="input-row">
+                <input
+                  id="track-order-id"
+                  name="orderId"
+                  type="text"
+                  autocomplete="off"
+                  spellcheck="false"
+                  maxlength="64"
+                  placeholder="Enter an order ID from your confirmation"
+                />
+                <button id="track-button" class="button primary" type="submit">Track order</button>
+              </div>
+            </form>
+            <p id="track-status" class="status" role="status"></p>
+            <div id="track-error" class="state-card error-card" hidden>
+              <h3>We could not load this order</h3>
+              <p id="track-error-text"></p>
+              <button id="track-retry" class="button secondary" type="button">Retry</button>
+            </div>
+            <div id="track-content" class="track-content" hidden>
+              <div class="track-topline">
+                <div>
+                  <p class="eyebrow">Order</p>
+                  <h3 id="track-order-id-label" class="track-order-id"></h3>
+                </div>
+                <span id="track-status-badge" class="status-badge"></span>
+              </div>
+              <ol id="track-timeline" class="order-timeline" aria-label="Order progress"></ol>
+              <div class="track-details">
+                <div>
+                  <h4>Items</h4>
+                  <ul id="track-items" class="track-items"></ul>
+                </div>
+                <dl class="track-facts">
+                  <div><dt>Total</dt><dd id="track-total">�?"</dd></div>
+                  <div><dt>ETA</dt><dd id="track-eta">�?"</dd></div>
+                  <div><dt>Restaurant</dt><dd id="track-restaurant">�?"</dd></div>
+                </dl>
+              </div>
+            </div>
+            <section class="order-history" aria-labelledby="history-title">
+              <div class="section-heading">
+                <div>
+                  <p class="eyebrow">Your orders</p>
+                  <h3 id="history-title">Order history</h3>
+                </div>
+                <button id="history-refresh" class="text-button" type="button">Refresh</button>
+              </div>
+              <p id="history-status" class="status" role="status"></p>
+              <ul id="history-list" class="history-list"></ul>
+            </section>
+          </div>
+        </section>
+
+        <section id="view-profile" class="view" data-view-panel="profile" aria-labelledby="profile-title" hidden>
+          <div class="view-card">
+            <p class="eyebrow">Preferences</p>
+            <h2 id="profile-title">My profile</h2>
+            <p id="profile-view-status" class="status" role="status"></p>
+
+            <div id="profile-card" class="profile-card" hidden>
+              <h3>Saved profile</h3>
+              <dl class="profile-grid">
+                <dt>Diet</dt>
+                <dd id="profile-diet">—</dd>
+                <dt>City</dt>
+                <dd id="profile-city">—</dd>
+                <dt>Budget</dt>
+                <dd id="profile-budget">—</dd>
+                <dt>Allergens</dt>
+                <dd id="profile-allergens">—</dd>
+              </dl>
+              <button id="disconnect-button" class="button subtle" type="button">Disconnect</button>
+            </div>
+
+            <form id="profile-form" class="profile-form" hidden>
+              <div class="form-row">
+                <label for="profile-diet-select">Diet</label>
+                <select id="profile-diet-select" name="diet">
+                  <option value="veg">Veg</option>
+                  <option value="jain">Jain</option>
+                  <option value="eggetarian">Eggetarian</option>
+                  <option value="nonveg">Non-veg</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label for="profile-city-select">City</label>
+                <select id="profile-city-select" name="city">
+                  <option value="Bengaluru">Bengaluru</option>
+                  <option value="Chennai">Chennai</option>
+                  <option value="Delhi">Delhi</option>
+                  <option value="Hyderabad">Hyderabad</option>
+                  <option value="Mumbai">Mumbai</option>
+                  <option value="Pune">Pune</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label for="profile-budget-input">Budget (INR)</label>
+                <input id="profile-budget-input" name="budget" type="number" min="1" max="100000" step="1" inputmode="numeric" />
+              </div>
+              <fieldset class="allergen-fieldset">
+                <legend>Allergens</legend>
+                <div id="profile-allergens-options" class="checkbox-grid"></div>
+              </fieldset>
+              <p id="profile-status" class="status" role="status"></p>
+              <div class="form-actions">
+                <button id="profile-save" class="button primary" type="submit">Save profile</button>
+                <button id="profile-retry" class="button secondary" type="button" hidden>Reload profile</button>
+              </div>
+            </form>
+          </div>
+        </section>
+      </main>
+
+      <aside id="genie-panel" class="genie-panel" aria-labelledby="chat-title">
+        <div class="genie-header">
+          <div class="genie-identity">
+            <span class="genie-avatar" aria-hidden="true">G</span>
+            <div>
+              <h2 id="chat-title">Twiggy Genie</h2>
+              <p id="chat-status" class="status" role="status">Start demo or connect a token to chat.</p>
+            </div>
+          </div>
+          <span class="genie-online" aria-hidden="true"></span>
+        </div>
+
+        <div id="chat-examples" class="example-prompts" aria-label="Example prompts">
+          <button class="prompt-chip" type="button" data-prompt="Find a veg dish under 300 rupees in Bengaluru.">Veg under ₹300</button>
+          <button class="prompt-chip" type="button" data-prompt="Show my cart.">Show my cart</button>
+          <button class="prompt-chip" type="button" data-prompt="Find a Jain-friendly dish in Chennai.">Jain-friendly</button>
+        </div>
 
         <div
           id="messages"
@@ -78,9 +470,13 @@
         ></div>
 
         <details id="trace-panel" class="trace-panel" hidden>
-          <summary>Activity</summary>
+          <summary>Tool activity</summary>
           <ol id="trace-list" class="trace-list"></ol>
         </details>
+
+        <div class="chat-error-retry" id="chat-error-retry" hidden>
+          <button id="chat-retry" class="text-button" type="button">Retry last message</button>
+        </div>
 
         <form id="chat-form" class="chat-form">
           <label class="sr-only" for="message-input">Message</label>
@@ -92,24 +488,90 @@
             placeholder="Ask Genie for a dish..."
             disabled
           ></textarea>
-          <button id="send-button" class="button primary" type="submit" disabled>
-            Send
-          </button>
+          <div class="chat-controls">
+            <button
+              id="mic-button"
+              class="icon-button mic-button"
+              type="button"
+              aria-label="Start voice input"
+              aria-pressed="false"
+              hidden
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="1.8" />
+                <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+              </svg>
+            </button>
+            <button id="send-button" class="button primary send-button" type="submit" disabled>
+              Send
+            </button>
+          </div>
         </form>
-      </section>
-
-      <aside class="panel cart-panel" aria-labelledby="cart-title">
-        <h2 id="cart-title">Cart</h2>
-        <p id="cart-status" class="status" role="status"></p>
-        <ul id="cart-items" class="cart-items">
-          <li class="empty">Cart is empty.</li>
-        </ul>
-        <p class="cart-total">
-          Total <strong id="cart-total">₹0</strong>
-        </p>
       </aside>
-    </main>
+    </div>
 
+    <div id="cart-backdrop" class="drawer-backdrop" hidden></div>
+    <aside
+      id="cart-drawer"
+      class="cart-drawer"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="cart-title"
+      aria-hidden="true"
+    >
+      <div class="cart-drawer-header">
+        <div>
+          <p class="eyebrow">Your order</p>
+          <h2 id="cart-title">Cart</h2>
+        </div>
+        <button id="cart-close" class="icon-button" type="button" aria-label="Close cart">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+          </svg>
+        </button>
+      </div>
+      <p id="cart-status" class="status" role="status"></p>
+      <ul id="cart-items" class="cart-items">
+        <li class="empty">Cart is empty.</li>
+      </ul>
+
+      <div class="cart-summary">
+        <div class="summary-row">
+          <span>Subtotal</span>
+          <strong id="cart-subtotal">₹0</strong>
+        </div>
+        <div class="summary-row total-row">
+          <span>Total</span>
+          <strong id="cart-total">₹0</strong>
+        </div>
+      </div>
+
+      <div id="cart-preview" class="cart-preview" hidden>
+        <div class="summary-row">
+          <span>Preview total</span>
+          <strong id="cart-preview-total">₹0</strong>
+        </div>
+        <p id="cart-preview-warning" class="cart-preview-warning" hidden></p>
+        <p class="cart-hint">Confirmation is single-use and expires in 5 minutes.</p>
+        <button id="cart-confirm" class="button primary" type="button" disabled>Confirm and place order</button>
+      </div>
+
+      <div class="cart-actions">
+        <button id="cart-preview-action" class="button primary cart-actions-wide" type="button" disabled>Preview order</button>
+        <button id="cart-clear" class="button secondary danger-button" type="button" disabled>Clear cart</button>
+        <button id="cart-ask-genie" class="button secondary" type="button">Ask Genie to order</button>
+      </div>
+      <p class="cart-hint">Cart changes are validated by the backend. Preview again after changing items.</p>
+    </aside>
+
+    <nav class="mobile-nav" aria-label="Mobile navigation">
+      <button class="mobile-nav-item is-active" type="button" data-view-target="discover">Discover</button>
+      <button class="mobile-nav-item" type="button" data-view-target="genie">Genie</button>
+      <button class="mobile-nav-item" type="button" data-view-target="track">Track</button>
+      <button class="mobile-nav-item" type="button" data-view-target="profile">Profile</button>
+    </nav>
+
+    <p id="global-status" class="sr-only" role="status" aria-live="polite"></p>
     <script type="module" src="/genie/app.js"></script>
   </body>
 </html>
