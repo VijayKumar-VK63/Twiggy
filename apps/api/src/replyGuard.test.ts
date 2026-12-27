@@ -55,4 +55,14 @@ describe("replyGuard", () => {
     expect(reply.split("\n")).toHaveLength(11);
     expect(reply).toContain("Your cart has 12 item(s), total ₹20.");
   });
+
+  it("allows verified historical order amounts when provided", () => {
+    const reply = "Your last order was ₹140.\n- Dal Tadka x 1: ₹140";
+    expect(checkReply(reply, { total: 0, items: [] }, 600, () => undefined)).not.toBe(
+      reply,
+    );
+    expect(
+      checkReply(reply, { total: 0, items: [] }, 600, () => undefined, [140]),
+    ).toBe(reply);
+  });
 });

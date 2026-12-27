@@ -481,6 +481,14 @@ describe("order routes", () => {
     const tracked = await track(body.order.id);
     expect(tracked.statusCode).toBe(200);
     expect(tracked.json()).toEqual(body.order);
+
+    const listed = await app.inject({
+      method: "GET",
+      url: ORDERS_PATH,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(listed.statusCode).toBe(200);
+    expect(listed.json()).toEqual([body.order]);
   });
 
   it("requires acknowledgement above 2000 and does not consume on failure", async () => {

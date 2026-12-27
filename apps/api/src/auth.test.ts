@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
 import { CITY_CENTRES } from "./cities.js";
-import { LOGIN_PATH, PROFILE_PATH, SIGNUP_PATH } from "./contract.js";
+import { LOGIN_PATH, LOGOUT_PATH, PROFILE_PATH, SIGNUP_PATH } from "./contract.js";
 import { openDb } from "./db.js";
 import { verifyPassword } from "./password.js";
 
@@ -170,6 +170,35 @@ describe("auth routes", () => {
     expect(nonEmptyPassword.statusCode).toBe(401);
     expect(emptyPassword.json()).toEqual({ error: "invalid credentials" });
     expect(nonEmptyPassword.json()).toEqual(emptyPassword.json());
+  });
+
+  it("revokes only the current token on logout", async () => {
+    const first = await signup();
+    const firstToken = (first.json() as { token: string }).token;
+    const secondLogin = await login({
+      email: baseSignup.email,
+      password: baseSignup.password,
+    });
+    const secondToken = (secondLogin.json() as { token: string }).token;
+
+    const unauthorized = await app.inject({ method: "POST", url: LOGOUT_PATH });
+    expect(unauthorized.statusCode).toBe(401);
+
+    const logout = await app.inject({
+      method: "POST",
+      url: LOGOUT_PATH,
+      headers: { authorization: `Bearer ${firstToken}` },
+    });
+    expect(logout.statusCode).toBe(204);
+    expect((await getProfile(firstToken)).statusCode).toBe(401);
+    expect((await getProfile(secondToken)).statusCode).toBe(200);
+
+    const replay = await app.inject({
+      method: "POST",
+      url: LOGOUT_PATH,
+      headers: { authorization: `Bearer ${firstToken}` },
+    });
+    expect(replay.statusCode).toBe(401);
   });
 
   it("never stores the plain password and stores a verifiable scrypt hash", async () => {

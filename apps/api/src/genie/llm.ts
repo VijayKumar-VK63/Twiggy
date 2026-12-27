@@ -1,3 +1,9 @@
+import {
+  DEFAULT_OLLAMA_BASE_URL,
+  DEFAULT_OLLAMA_MAX_RETRIES,
+  DEFAULT_OLLAMA_TIMEOUT_MS,
+} from "./config.js";
+import { requestOllamaChat } from "./ollama.js";
 import type { GenieToolDefinition } from "./toolSchemas.js";
 
 export const GROQ_CHAT_COMPLETIONS_URL =
@@ -5,12 +11,13 @@ export const GROQ_CHAT_COMPLETIONS_URL =
 export const GEMINI_CHAT_COMPLETIONS_URL =
   "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
 
-export type LlmProviderName = "groq" | "gemini";
+export type LlmProviderName = "groq" | "gemini" | "ollama";
 
 export type LlmProviderConfig = {
   provider: LlmProviderName;
   apiKey: string;
   model: string;
+  baseUrl?: string;
 };
 
 export type GenieLlmRound = {
@@ -61,16 +68,28 @@ export type GenieLlm = {
 };
 
 export type GroqLlmConfig = {
-  apiKey: string;
+  apiKey?: string;
   model: string;
   provider?: LlmProviderName;
+  baseUrl?: string;
   providers?: LlmProviderConfig[];
+  timeoutMs?: number;
+  maxRetries?: number;
 };
 
 export type GroqLlmOptions = {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  maxRetries?: number;
+  retryDelayMs?: number;
 };
+
+const DEFAULT_RETRY_DELAY_MS = 100;
+const MAX_RETRY_DELAY_MS = 1000;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -132,6 +151,10 @@ function parseAssistantMessage(payload: unknown): LlmAssistantMessage {
     }
   }
 
+  if (toolCalls === undefined && (content === null || content.trim().length === 0)) {
+    throw new Error("LLM response was invalid");
+  }
+
   return {
     role: "assistant",
     content,
@@ -142,13 +165,44 @@ function parseAssistantMessage(payload: unknown): LlmAssistantMessage {
 class LlmRequestError extends Error {
   readonly status?: number;
   readonly timedOut: boolean;
+  readonly retryable: boolean;
+  readonly retryAfterMs?: number;
 
-  constructor(message: string, options: { status?: number; timedOut?: boolean } = {}) {
+  constructor(
+    message: string,
+    options: {
+      status?: number;
+      timedOut?: boolean;
+      retryable?: boolean;
+      retryAfterMs?: number;
+    } = {},
+  ) {
     super(message);
     this.name = "LlmRequestError";
     this.status = options.status;
     this.timedOut = options.timedOut ?? false;
+    this.retryable = options.retryable ?? false;
+    this.retryAfterMs = options.retryAfterMs;
   }
+}
+
+function parseRetryAfter(response: Response): number | undefined {
+  let raw: string | null | undefined;
+  try {
+    raw = response.headers?.get?.("retry-after");
+  } catch {
+    return undefined;
+  }
+  if (!raw?.trim()) return undefined;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return seconds * 1000;
+  }
+  const timestamp = Date.parse(raw);
+  if (Number.isFinite(timestamp)) {
+    return Math.max(0, timestamp - Date.now());
+  }
+  return undefined;
 }
 
 function normalizedProviders(config: GroqLlmConfig): LlmProviderConfig[] {
@@ -158,8 +212,9 @@ function normalizedProviders(config: GroqLlmConfig): LlmProviderConfig[] {
   return [
     {
       provider: config.provider ?? "groq",
-      apiKey: config.apiKey,
+      apiKey: config.apiKey ?? "",
       model: config.model,
+      ...(config.baseUrl === undefined ? {} : { baseUrl: config.baseUrl }),
     },
   ];
 }
@@ -178,10 +233,22 @@ function shouldFailOver(error: unknown): boolean {
       (error.status !== undefined && error.status >= 500)
     );
   }
-  return error instanceof Error && error.message === "LLM request timed out";
+  if (error instanceof Error) {
+    if (error.message === "LLM request timed out") {
+      return true;
+    }
+    const match = /^LLM request failed with status (\d+)$/.exec(
+      error.message,
+    );
+    if (match) {
+      const status = Number(match[1]);
+      return status === 429 || status >= 500;
+    }
+  }
+  return false;
 }
 
-async function requestProvider(
+async function requestHostedOnce(
   provider: LlmProviderConfig,
   messages: LlmMessage[],
   tools: GenieToolDefinition[],
@@ -202,55 +269,81 @@ async function requestProvider(
   });
 
   try {
-    const response = await Promise.race([
-      fetchImpl(providerUrl(provider.provider), {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          authorization: `Bearer ${provider.apiKey}`,
-        },
-        body: JSON.stringify({
-          model: provider.model,
-          messages,
-          tools: tools.map((tool) => ({
-            type: "function",
-            function: {
-              name: tool.name,
-              description: tool.description,
-              parameters: tool.parameters,
-            },
-          })),
-          tool_choice: toolChoice ?? "auto",
+    let response: Response;
+    try {
+      const requestBody: Record<string, unknown> = {
+        model: provider.model,
+        messages,
+      };
+      if (tools.length > 0) {
+        requestBody.tools = tools.map((tool) => ({
+          type: "function",
+          function: {
+            name: tool.name,
+            description: tool.description,
+            parameters: tool.parameters,
+          },
+        }));
+        requestBody.tool_choice = toolChoice ?? "auto";
+      }
+      response = await Promise.race([
+        fetchImpl(providerUrl(provider.provider), {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${provider.apiKey ?? ""}`,
+          },
+          body: JSON.stringify(requestBody),
+          signal: controller.signal,
         }),
-        signal: controller.signal,
-      }),
-      timeout,
-    ]);
+        timeout,
+      ]);
+    } catch (error) {
+      if (
+        timedOut ||
+        (error instanceof Error && error.message === timeoutError.message)
+      ) {
+        throw new LlmRequestError("LLM request timed out", {
+          timedOut: true,
+          retryable: true,
+        });
+      }
+      throw new LlmRequestError("LLM request failed", { retryable: true });
+    }
 
     if (response.status !== 200) {
+      const retryAfterMs = parseRetryAfter(response);
       throw new LlmRequestError(
         `LLM request failed with status ${response.status}`,
-        { status: response.status },
+        {
+          status: response.status,
+          retryable: response.status === 429 || response.status >= 500,
+          ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+        },
       );
     }
 
-    const payload = await Promise.race([response.json(), timeout]);
-    return parseAssistantMessage(payload);
-  } catch (error) {
-    if (
-      timedOut ||
-      (error instanceof Error && error.message === timeoutError.message)
-    ) {
-      throw new LlmRequestError("LLM request timed out", { timedOut: true });
+    let payload: unknown;
+    try {
+      payload = await Promise.race([response.json(), timeout]);
+    } catch (error) {
+      if (
+        timedOut ||
+        (error instanceof Error && error.message === timeoutError.message)
+      ) {
+        throw new LlmRequestError("LLM request timed out", {
+          timedOut: true,
+          retryable: true,
+        });
+      }
+      throw new LlmRequestError("LLM response was invalid");
     }
-    if (
-      error instanceof Error &&
-      (error.message.startsWith("LLM request failed with status ") ||
-        error.message === "LLM response was invalid")
-    ) {
-      throw error;
+
+    try {
+      return parseAssistantMessage(payload);
+    } catch {
+      throw new LlmRequestError("LLM response was invalid");
     }
-    throw new LlmRequestError("LLM request failed");
   } finally {
     if (timer !== undefined) {
       clearTimeout(timer);
@@ -258,12 +351,76 @@ async function requestProvider(
   }
 }
 
+async function requestProvider(
+  provider: LlmProviderConfig,
+  messages: LlmMessage[],
+  tools: GenieToolDefinition[],
+  toolChoice: LlmToolChoice | undefined,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+  maxRetries = 0,
+  retryDelayMs = DEFAULT_RETRY_DELAY_MS,
+): Promise<LlmAssistantMessage> {
+  if (provider.provider === "ollama") {
+    return requestOllamaChat(
+      {
+        baseUrl: provider.baseUrl ?? DEFAULT_OLLAMA_BASE_URL,
+        model: provider.model,
+      },
+      messages,
+      tools,
+      toolChoice,
+      { fetchImpl, timeoutMs, maxRetries },
+    );
+  }
+
+  const attempts = 1 + Math.max(0, Math.floor(maxRetries));
+  const deadline = Date.now() + Math.max(1, timeoutMs);
+  let lastError: LlmRequestError = new LlmRequestError("LLM request failed");
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      throw new LlmRequestError("LLM request timed out", {
+        timedOut: true,
+      });
+    }
+    try {
+      return await requestHostedOnce(
+        provider,
+        messages,
+        tools,
+        toolChoice,
+        fetchImpl,
+        Math.max(1, Math.min(timeoutMs, remainingMs)),
+      );
+    } catch (error) {
+      lastError =
+        error instanceof LlmRequestError
+          ? error
+          : new LlmRequestError("LLM request failed", { retryable: true });
+      if (!lastError.retryable || attempt >= attempts - 1) {
+        throw lastError;
+      }
+      const delayMs = Math.min(
+        Math.max(0, lastError.retryAfterMs ?? retryDelayMs),
+        MAX_RETRY_DELAY_MS,
+      );
+      if (delayMs >= deadline - Date.now()) {
+        throw lastError;
+      }
+      if (delayMs > 0) {
+        await sleep(delayMs);
+      }
+    }
+  }
+  throw lastError;
+}
+
 export function createGroqLlm(
   config: GroqLlmConfig,
   options: GroqLlmOptions = {},
 ): GenieLlm {
   const fetchImpl = options.fetchImpl ?? fetch;
-  const timeoutMs = options.timeoutMs ?? 20000;
   const providers = normalizedProviders(config);
 
   async function completeRound(
@@ -272,12 +429,22 @@ export function createGroqLlm(
     toolChoice?: LlmToolChoice,
     timeoutLimitMs?: number,
   ): Promise<GenieLlmRound> {
-    const attemptTimeoutMs =
-      timeoutLimitMs === undefined
-        ? timeoutMs
-        : Math.max(1, Math.min(timeoutMs, timeoutLimitMs));
     let lastError: unknown = new LlmRequestError("LLM request failed");
     for (const provider of providers) {
+      const providerTimeoutMs =
+        options.timeoutMs ??
+        config.timeoutMs ??
+        (provider.provider === "ollama"
+          ? DEFAULT_OLLAMA_TIMEOUT_MS
+          : 20000);
+      const attemptTimeoutMs =
+        timeoutLimitMs === undefined
+          ? providerTimeoutMs
+          : Math.max(1, Math.min(providerTimeoutMs, timeoutLimitMs));
+      const maxRetries =
+        options.maxRetries ??
+        config.maxRetries ??
+        (provider.provider === "ollama" ? DEFAULT_OLLAMA_MAX_RETRIES : 0);
       try {
         const message = await requestProvider(
           provider,
@@ -286,6 +453,8 @@ export function createGroqLlm(
           toolChoice,
           fetchImpl,
           attemptTimeoutMs,
+          maxRetries,
+          options.retryDelayMs,
         );
         return { message, provider: provider.provider, model: provider.model };
       } catch (error) {
@@ -309,4 +478,28 @@ export function createGroqLlm(
       return round.message;
     },
   };
+}
+
+export async function requestOpenAiCompatible(
+  provider: LlmProviderConfig,
+  messages: LlmMessage[],
+  tools: GenieToolDefinition[],
+  toolChoice: LlmToolChoice | undefined,
+  options: {
+    fetchImpl?: typeof fetch;
+    timeoutMs?: number;
+    maxRetries?: number;
+    retryDelayMs?: number;
+  } = {},
+): Promise<LlmAssistantMessage> {
+  return requestProvider(
+    provider,
+    messages,
+    tools,
+    toolChoice,
+    options.fetchImpl ?? fetch,
+    options.timeoutMs ?? 20000,
+    options.maxRetries ?? 0,
+    options.retryDelayMs,
+  );
 }

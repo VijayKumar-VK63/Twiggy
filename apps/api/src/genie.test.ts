@@ -521,7 +521,7 @@ describe("Genie web chat routes", () => {
     expect(script.body).toContain(
       "Your session has ended. Start a demo or sign in again.",
     );
-    expect(script.body.match(/showSessionEnded\(\);/g)).toHaveLength(3);
+    expect(script.body.match(/showSessionEnded\(\);/g)).toHaveLength(4);
     expect(script.body).not.toContain("innerHTML");
     expect(script.body).not.toContain("localStorage");
     expect(script.body).not.toContain("https://");
@@ -533,6 +533,20 @@ describe("Genie web chat routes", () => {
     });
     expect(styles.statusCode).toBe(200);
     expect(styles.headers["content-type"]).toContain("text/css");
+  });
+
+  it("updates saved city coordinates when Genie changes the profile city", async () => {
+    useApp([], { LLM_PROVIDER: "ollama" });
+    const response = await chat("Remember that my city is Mumbai");
+    expect(response.statusCode).toBe(200);
+    const user = db
+      .prepare("SELECT city, lat, lng FROM users WHERE id = (SELECT user_id FROM tokens LIMIT 1)")
+      .get() as { city: string; lat: number; lng: number };
+    expect(user).toEqual({
+      city: "Mumbai",
+      lat: CITY_CENTRES.Mumbai.lat,
+      lng: CITY_CENTRES.Mumbai.lng,
+    });
   });
 
   it("checks auth, then config, then validation", async () => {

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { generateToken, hashToken } from "../auth.js";
+import { generateToken, hashToken, insertToken } from "../auth.js";
 import { EVAL_TOKEN_PATH } from "../contract.js";
 import type { Db } from "../db.js";
 import {
@@ -50,7 +50,7 @@ export function registerEvalTokenRoute(
       }
 
       const body = request.body as EvalTokenBody;
-      const now = new Date().toISOString();
+      const now = new Date();
       const userId = randomUUID();
       const token = generateToken();
       const tokenHash = hashToken(token);
@@ -61,11 +61,8 @@ export function registerEvalTokenRoute(
         db.prepare(
           `INSERT INTO users (id, created_at, diet, allergens, city, budget)
            VALUES (?, ?, ?, ?, ?, ?)`,
-        ).run(userId, now, body.diet, allergens, body.city, body.budget);
-        db.prepare(
-          `INSERT INTO tokens (token_hash, user_id, created_at)
-           VALUES (?, ?, ?)`,
-        ).run(tokenHash, userId, now);
+        ).run(userId, now.toISOString(), body.diet, allergens, body.city, body.budget);
+        insertToken(db, tokenHash, userId, now);
         db.exec("COMMIT");
       } catch (error) {
         db.exec("ROLLBACK");

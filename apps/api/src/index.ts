@@ -3,7 +3,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadDataset } from "@twiggy/data";
 import { buildApp } from "./app.js";
-import { seedCatalog } from "./catalog.js";
+import { seedCatalogIfEmpty } from "./catalog.js";
 import { openDb } from "./db.js";
 
 const rootEnvPath = resolve(
@@ -25,14 +25,19 @@ if (!process.env.TWIGGY_DATA_DIR) {
   );
 }
 
+let dataset: ReturnType<typeof loadDataset> | null = null;
 try {
-  const { restaurants, dishes } = loadDataset();
-  seedCatalog(db, restaurants, dishes);
-  app.log.info(
-    `Catalog seeded: ${restaurants.length} restaurants, ${dishes.length} dishes`,
-  );
+  dataset = loadDataset();
 } catch {
   app.log.warn("Catalog is empty: fixtures are missing; starting anyway.");
+}
+if (dataset) {
+  const seeded = seedCatalogIfEmpty(db, dataset.restaurants, dataset.dishes);
+  app.log.info(
+    seeded
+      ? `Catalog seeded: ${dataset.restaurants.length} restaurants, ${dataset.dishes.length} dishes`
+      : "Catalog already populated; preserving current carts and orders.",
+  );
 }
 
 const port = Number(process.env.PORT ?? 3000);

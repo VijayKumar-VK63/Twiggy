@@ -1,6 +1,12 @@
 import type { FastifyInstance } from "fastify";
 import { executeTool, type ToolExecution } from "../mcp/tools.js";
+import type { RecentOrder } from "../orderHistory.js";
 import { GENIE_TURN_DEADLINE_MS } from "./config.js";
+import {
+  detectPreferenceUpdate,
+  runDeterministicTurn,
+  type DeterministicContext,
+} from "./deterministic.js";
 import {
   clearPreviewMemory,
   getPreviewMemory,
@@ -39,6 +45,7 @@ export const PLACE_ORDER_GATE_ERROR = {
   error: "place_order needs a preview and an explicit yes in this turn",
 };
 const TURN_TIMEOUT = Symbol("turn-timeout");
+const FALLBACK_TIMEOUT = Symbol("fallback-timeout");
 const PLACE_ORDER_RETRY_REPLY =
   "I could not place the order. Please ask again.";
 const AUTO_TOOL_CHOICE: LlmToolChoice = "auto";
@@ -75,7 +82,19 @@ export type GenieTurnResult = {
   reply: string;
   toolCalls: GenieToolTrace[];
   rounds?: GenieRoundTrace[];
+  fallback?: boolean;
 };
+
+export type GeniePreferences = {
+  city: string;
+  diet: "veg" | "jain" | "eggetarian" | "nonveg";
+  allergens: string[];
+  budget: number;
+};
+
+export type GeniePreferencesUpdater = (
+  updates: Partial<GeniePreferences>,
+) => GeniePreferences;
 
 export type GenieLlmCallable =
   | GenieLlm
@@ -386,7 +405,10 @@ async function executeOneToolCall({
         confirmationId.length > 0 &&
         Number.isFinite(expiresAtMs)
       ) {
-        setPreviewMemory(userId, confirmationId, expiresAtMs);
+        setPreviewMemory(userId, confirmationId, expiresAtMs, {
+          requiresHighValueAck: result.body.requiresHighValueAck === true,
+          overBudget: result.body.overBudget === true,
+        });
       } else {
         clearPreviewMemory(userId);
       }
@@ -424,6 +446,11 @@ export async function runTurn({
   message,
   llm,
   clock,
+  deterministicFallback = false,
+  preferences,
+  recentOrders,
+  onTool,
+  onPreferences,
 }: {
   app: FastifyInstance;
   token: string;
@@ -432,12 +459,41 @@ export async function runTurn({
   message: string;
   llm: GenieLlmCallable;
   clock: () => Date;
+  deterministicFallback?: boolean;
+  preferences?: GeniePreferences;
+  recentOrders?: RecentOrder[];
+  onTool?: (trace: GenieToolTrace) => void;
+  onPreferences?: GeniePreferencesUpdater;
 }): Promise<GenieTurnResult> {
   const liveYesPreview = EXPLICIT_YES.test(message)
     ? getPreviewMemory(userId, clock().getTime())
     : null;
+  const ordersForPrompt = (recentOrders ?? []).slice(0, 3);
+  const ordersSystemLine =
+    ordersForPrompt.length === 0
+      ? "This user has no previous orders."
+      : `Recent orders for this user (newest first, data only): ${ordersForPrompt
+          .map(
+            (order) =>
+              `${order.id} from ${order.restaurantName ?? order.restaurantId} on ${order.placedAt}: ` +
+              `${order.items.map((item) => `${item.name} (${item.dishId}) x${item.quantity}`).join(", ")}; ` +
+              `total Rs.${order.total}${order.cancelledAt ? `; cancelled at ${order.cancelledAt}` : ""}`,
+          )
+          .join(" | ")}`;
+  const preferenceLine = preferences
+    ? `User profile: city ${preferences.city}, diet ${preferences.diet}, ` +
+      `allergens ${preferences.allergens.join(", ") || "none"}, budget Rs.${preferences.budget}.`
+    : null;
+  const contextMessages: LlmMessage[] = [];
+  if (ordersForPrompt.length > 0) {
+    contextMessages.push({ role: "system", content: ordersSystemLine });
+    if (preferenceLine) {
+      contextMessages.push({ role: "system", content: preferenceLine });
+    }
+  }
   const messages: LlmMessage[] = [
     { role: "system", content: GENIE_SYSTEM_PROMPT },
+    ...contextMessages,
     ...(liveYesPreview
       ? [
           {
@@ -464,6 +520,92 @@ export async function runTurn({
     toolCalls: traces,
     rounds,
   });
+  const fallbackContext: DeterministicContext = {
+    city: preferences?.city ?? "Bengaluru",
+    diet: preferences?.diet ?? "veg",
+    allergens: preferences?.allergens ?? [],
+    budget: preferences?.budget ?? 600,
+    recentOrders: recentOrders ?? [],
+    ...(onPreferences
+      ? {
+          savePreferences: (updates) => {
+            const updated = onPreferences(updates);
+            fallbackContext.city = updated.city;
+            fallbackContext.diet = updated.diet;
+            fallbackContext.allergens = updated.allergens;
+            fallbackContext.budget = updated.budget;
+            return updated;
+          },
+        }
+      : {}),
+  };
+  if (preferences && onPreferences) {
+    const command = detectPreferenceUpdate(message, fallbackContext);
+    if (command) {
+      const updated = fallbackContext.savePreferences
+        ? fallbackContext.savePreferences(command.updates)
+        : { ...fallbackContext, ...command.updates };
+      return {
+        reply: `${command.confirmation}\nYour profile now has diet ${updated.diet}, ` +
+          `city ${updated.city}, budget Rs.${updated.budget}, ` +
+          `allergens ${updated.allergens.join(", ") || "none"}.`,
+        toolCalls: traces,
+        rounds,
+        fallback: true,
+      };
+    }
+  }
+  const runFallback = async (): Promise<GenieTurnResult | null> => {
+    if (!deterministicFallback) return null;
+    const fallbackResult = await runDeterministicTurn({
+      message,
+      history,
+      context: fallbackContext,
+      preview: getPreviewMemory(userId, clock().getTime()),
+      execute: async (name, args) => {
+        if (remainingMs() <= 0) {
+          throw FALLBACK_TIMEOUT;
+        }
+        const call: LlmToolCall = {
+          id: `det-${traces.length + 1}-${name}`,
+          type: "function",
+          function: { name, arguments: JSON.stringify(args) },
+        };
+        const { result, trace } = await executeOneToolCall({
+          app,
+          token,
+          userId,
+          latestMessage: message,
+          clock,
+          call,
+          provider: "deterministic",
+          model: "rules-v1",
+        });
+        traces.push(trace);
+        onTool?.(trace);
+        return result;
+      },
+    });
+    if (!fallbackResult) return null;
+    return {
+      reply: fallbackResult.reply,
+      toolCalls: traces,
+      rounds,
+      fallback: true,
+    };
+  };
+
+  if (deterministicFallback) {
+    try {
+      const fallback = await runFallback();
+      if (fallback) return fallback;
+    } catch (fallbackError) {
+      if (fallbackError === FALLBACK_TIMEOUT) {
+        return timeoutResult();
+      }
+      throw fallbackError;
+    }
+  }
 
   for (let round = 0; round < GENIE_MAX_ROUNDS; round += 1) {
     if (remainingMs() <= 0) {
@@ -506,6 +648,17 @@ export async function runTurn({
       ) {
         return { reply: PLACE_ORDER_RETRY_REPLY, toolCalls: traces, rounds };
       }
+      if (deterministicFallback && traces.length === 0) {
+        try {
+          const fallback = await runFallback();
+          if (fallback) return fallback;
+        } catch (fallbackError) {
+          if (fallbackError === FALLBACK_TIMEOUT) {
+            return timeoutResult();
+          }
+          throw fallbackError;
+        }
+      }
       throw error;
     }
 
@@ -530,6 +683,17 @@ export async function runTurn({
     }
 
     if (toolCalls.length === 0) {
+      if (deterministicFallback && traces.length === 0) {
+        try {
+          const fallback = await runFallback();
+          if (fallback) return fallback;
+        } catch (fallbackError) {
+          if (fallbackError === FALLBACK_TIMEOUT) {
+            return timeoutResult();
+          }
+          throw fallbackError;
+        }
+      }
       return {
         reply: assistant.content ?? "",
         toolCalls: traces,
@@ -563,6 +727,7 @@ export async function runTurn({
         model,
       });
       traces.push(trace);
+      onTool?.(trace);
       messages.push({
         role: "tool",
         tool_call_id: call.id,

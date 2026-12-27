@@ -1,8 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { generateToken, hashToken } from "../auth.js";
+import {
+  authenticate,
+  generateToken,
+  hashToken,
+  insertToken,
+} from "../auth.js";
 import { CITY_CENTRES, type City } from "../cities.js";
-import { LOGIN_PATH, SIGNUP_PATH } from "../contract.js";
+import { LOGIN_PATH, LOGOUT_PATH, SIGNUP_PATH } from "../contract.js";
 import type { Db } from "../db.js";
 import {
   DUMMY_PASSWORD_HASH,
@@ -131,10 +136,7 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db): void {
           centre.lat,
           centre.lng,
         );
-        db.prepare(
-          `INSERT INTO tokens (token_hash, user_id, created_at)
-           VALUES (?, ?, ?)`,
-        ).run(tokenHash, userId, now);
+        insertToken(db, tokenHash, userId, new Date(now));
         db.exec("COMMIT");
       } catch (error) {
         db.exec("ROLLBACK");
@@ -177,12 +179,20 @@ export function registerAuthRoutes(app: FastifyInstance, db: Db): void {
 
       const token = generateToken();
       const tokenHash = hashToken(token);
-      db.prepare(
-        `INSERT INTO tokens (token_hash, user_id, created_at)
-         VALUES (?, ?, ?)`,
-      ).run(tokenHash, row.id, new Date().toISOString());
+      insertToken(db, tokenHash, row.id);
 
       return reply.code(200).send({ token });
     },
   );
+
+  app.post(LOGOUT_PATH, async (request, reply) => {
+    const authorization = request.headers.authorization;
+    const user = authenticate(db, authorization);
+    if (!user || !authorization) {
+      return reply.code(401).send({ error: "unauthorized" });
+    }
+    const token = authorization.replace(/^Bearer\s+/i, "").trim();
+    db.prepare("DELETE FROM tokens WHERE token_hash = ?").run(hashToken(token));
+    return reply.code(204).send();
+  });
 }

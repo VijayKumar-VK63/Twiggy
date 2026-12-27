@@ -95,6 +95,28 @@ export function seedCatalog(
   }
 }
 
+export function seedCatalogIfEmpty(
+  db: Db,
+  restaurants: Restaurant[],
+  dishes: Dish[],
+): boolean {
+  const restaurantCount = db
+    .prepare("SELECT COUNT(*) AS count FROM restaurants")
+    .get() as { count: number };
+  const dishCount = db
+    .prepare("SELECT COUNT(*) AS count FROM dishes")
+    .get() as { count: number };
+  if (restaurantCount.count > 0 && dishCount.count > 0) return false;
+  if (restaurantCount.count !== 0 || dishCount.count !== 0) {
+    throw new Error("Catalog is partially populated; refusing an unsafe reseed");
+  }
+  if (restaurants.length === 0 || dishes.length === 0) {
+    throw new Error("Refusing to seed an empty catalog");
+  }
+  seedCatalog(db, restaurants, dishes);
+  return true;
+}
+
 export function listRestaurantRows(db: Db): RestaurantRow[] {
   return db
     .prepare(

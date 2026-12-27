@@ -14,17 +14,22 @@ What works today:
 - `place_order`: place an order using a valid `confirmationId` and required acknowledgements.
 - `track_order`: fetch an order and its clock-derived status.
 - `cancel_order`: cancel an order before delivery.
-- Genie flow: the `/genie` chat page uses the same ten tools through `POST /api/genie/chat`, with a preview and explicit-yes gate before `place_order`.
+- Genie flow: the `/genie` chat page uses the same ten tools through `POST /api/genie/chat`, with a preview and explicit-yes gate before `place_order`. The local controlled-clock scenario is verified; hosted chat is currently unavailable on the older deployed process (see Status and Deployment).
 
-Quick start: run `npm install`, run `npm run dev:api`, and open `http://localhost:3000/genie`.
+Quick start: run `npm install`, run `npm run dev:api`, and open `http://localhost:3000/genie`. For a keyless local demo, set `LLM_PROVIDER=ollama`; supported intents use deterministic handling through the existing tools.
 
 ## Documentation
 
 - [API](docs/API.md)
+- [MCP](docs/MCP.md)
+- [Security](docs/SECURITY.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Evaluation details](docs/EVALUATION.md)
 - [Failure log](docs/failure-log.md)
 - [Data report](docs/data-report.md)
+- [Local demo script](docs/DEMO.md)
+- [Testing](docs/TESTING.md)
+- [Deployment](docs/DEPLOYMENT.md)
 
 ## Repository layout
 
@@ -58,31 +63,52 @@ Quick start: run `npm install`, run `npm run dev:api`, and open `http://localhos
 | 5 | MCP server and confirmation | Done |
 | 6 | Genie agent | Done |
 | 7 | Evals | Done |
-| 8 | Hardening and deployment | In progress |
+| 8 | Hardening and deployment | Partial — local hardening and frontend verified; production provider and deployment verification blocked |
+
+| Area | Status | Evidence or blocker |
+| --- | --- | --- |
+| Local implementation, tests, and frontend | Done | 310 tests pass; full frontend script, provider contract, MCP conformance, and controlled-clock scenario verified locally |
+| Hosted provider readiness | Blocked | No Render/provider access; production chat returned 502 `genie model unavailable`; current quota and credentials cannot be verified |
+| Production Phase 0 scenario | Blocked | Older deployed process fails chat; local actual-entrypoint controlled-clock scenario passes |
+| Official 40-intent evaluation | Blocked | Only an unconfirmed candidate archive is available; no authoritative checksum or expected-outcome mapping. A deterministic raw-intent harness validation is 39/40 (harness validation only, not official model quality) |
+| Final deployment | Not done | Working tree is uncommitted and deployment requires account access and authorization |
 
 ## Setup
 
 Requires Node 22 or newer. Run `npm install`, `npm test`, and `npm run dev:api`. The API listens on port 3000, and `GET /health` returns `{"ok":true}`.
 
-If data/twiggy.db exists from an earlier version, delete it. The schema changed in Stage 2 part 2.
+Database schema changes are applied automatically at startup through versioned SQLite migrations (`schema_migrations`), including the `tokens.expires_at` column and query indexes. Existing databases upgrade in place and keep their users, carts, and orders.
 Search and menus need the dataset in packages/data/fixtures/ locally. CI runs without it, so those data checks are skipped.
+
+## Frontend
+
+Open `http://localhost:3000/genie` after starting the API. The responsive dark-plum, orange, and cream interface is vanilla HTML, CSS, and JavaScript under `apps/api/public/genie/` with no framework, CDN, or extra dependency. It includes email/password signup and login, logout, city and text search, cuisine chips, price/rating/ETA/open filters, client-side diet filtering derived from real menus, restaurant cards, a menu with guardrail-blocked reasons, a cart drawer with direct preview and confirmation, streaming Genie chat with tool traces and optional browser voice input, profile editing, order history, and a five-second order-tracking view. Tokens stay in `sessionStorage`; all server-derived text is rendered with `textContent`.
+
+The UI has explicit loading, empty, error, retry, and session-ended states, keyboard focus styles, a skip link, mobile navigation, and reduced-motion support. Script-driven scrolling switches to instant movement under `prefers-reduced-motion: reduce`; opening the cart moves focus into the visible drawer and closing it restores focus to the cart button. A missing optional DOM falls back to the previous minimal page behavior so the legacy frontend test still passes. No fixture data, prices, ratings, ETAs, coupons, or delivery fees are invented in the browser.
 
 ## Environment variables
 
-- `LLM_PROVIDERS`: Optional comma-separated ordered failover list. Supported values are `groq` and `gemini`. Defaults to `groq`.
+- `LLM_PROVIDER`: Select one provider: `ollama`, `gemini`, or `groq`. Defaults to `groq`.
+- Local Ollama: `LLM_PROVIDER=ollama`, `OLLAMA_BASE_URL=http://localhost:11434`, and `OLLAMA_MODEL=qwen3.5:0.8b`. No API key is required. Supported local intents use deterministic handling through the existing tools; ordinary conversation uses `POST /api/chat`. No external provider is called and no provider is switched silently.
+- `LLM_PROVIDERS`: Optional comma-separated ordered failover list. Supported values are `groq`, `gemini`, and `ollama`. For example, `LLM_PROVIDERS=gemini,groq` uses Gemini first and fails over to Groq.
 - `GROQ_API_KEY`: API key for Groq. `GROQ_MODEL` is optional and defaults to `openai/gpt-oss-120b`.
 - `GEMINI_API_KEY`: API key for Gemini. `GEMINI_MODEL` is optional and defaults to `gemini-3.5-flash-lite`.
+- Optional runtime controls: `LLM_TIMEOUT_MS` (default 30000 for Ollama and 20000 for Groq/Gemini), `LLM_MAX_RETRIES` (default 1 for Ollama and 0 otherwise), `OLLAMA_TIMEOUT_MS`, and `OLLAMA_MAX_RETRIES`.
 - Legacy fallback: when `LLM_PROVIDERS` is unset, `LLM_PROVIDER=groq`, and `GROQ_API_KEY` is absent, the agent accepts `LLM_API_KEY` and optional `LLM_MODEL` as the Groq configuration.
-- Providers without a key are skipped. Failover happens only on HTTP 429, HTTP 5xx, or timeout; a 400 response is returned without trying the next provider. The last error is reported without provider keys or response bodies.
-- For example, `LLM_PROVIDERS=gemini,groq` uses Gemini first and fails over to Groq.
+- Providers without a key are skipped, except keyless `ollama`. Failover happens only on HTTP 429, HTTP 5xx, or timeout; a 400 response is returned without trying the next provider. The last error is reported without provider keys or response bodies.
 
-Real values go in a local `.env` file, which is not committed. The API loads the repository-root `.env` at startup when present. Without any configured provider key, the Genie chat route returns `503 {"error":"genie unavailable: LLM_API_KEY is not set"}`.
+Real values go in a local `.env` file, which is not committed. The API loads the repository-root `.env` at startup when present. Without any configured provider, the Genie chat route returns `503 {"error":"genie unavailable: LLM_API_KEY is not set"}`.
+
+Production provider setup is configuration-driven: set `LLM_PROVIDER=gemini` with `GEMINI_API_KEY` (and optional `GEMINI_MODEL`) or `LLM_PROVIDER=groq` with `GROQ_API_KEY` (and optional `GROQ_MODEL`) in the host's secret settings. Do not put secrets in committed files. The local Ollama integration does not verify that either hosted provider works with current quotas or credentials; no production provider has been verified by this local change.
 
 ## Tests
 
-- `npm test` runs every workspace's test suite.
+- `npm test` runs every workspace's test suite. Verified on 27 Dec with fixtures present: 310 passing (223 API, 32 core, 20 data, 35 evals).
+- `apps/api/src/genieFrontend.test.ts` preserves the legacy small-page contract; `apps/api/src/genieFrontend.ui.test.ts` runs the full frontend script in a VM with a DOM harness covering discovery, menu guardrails, cart and drawer focus, direct cart preview/confirm with high-value and budget acknowledgements, loading/empty/error/retry states, 60-second menu-cache expiry, 401 session clearing, chat, profile editing, tracking/polling cleanup, voice input, menu-derived diet filters, and reduced-motion scrolling.
 - The data integration tests need the dataset in `packages/data/fixtures/`, which is not committed. Without it, six integration tests are skipped with a warning. This is expected on CI.
 - Set `TWIGGY_REQUIRE_FIXTURES=1` before `npm test` to make a missing dataset fail instead.
+- `node apps/api/scripts/mcp-conformance.mjs http://localhost:3000` runs MCP contract and guardrail checks against a running API. With the fixture catalog and a fixture-open clock it passed `12` checks with `0` failures and `0` skips.
+- `node apps/api/scripts/phase0-scenario.mjs http://localhost:3000` runs the three-turn order/cart scenario. Controlled-clock local verification passed all three turns through the local Ollama deterministic path; hosted evaluation remains blocked.
 
 ## Dataset
 
@@ -116,11 +142,13 @@ curl -X POST http://localhost:3000/api/auth/login -H "Content-Type: application/
 - Host: Render Web Service, branch main.
 - Build command: `npm install`. Start command: `npm run start -w @twiggy/api`.
 - Node is pinned to 22 with `NODE_VERSION=22`.
-- Environment variable names only, with values held as host secrets and never committed: `LLM_PROVIDERS`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `GROQ_API_KEY`, `GROQ_MODEL`, `TWIGGY_DATA_DIR`, `SQLITE_PATH`.
+- Environment variable names only, with values held as host secrets and never committed: `LLM_PROVIDER`, `LLM_PROVIDERS`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `GROQ_API_KEY`, `GROQ_MODEL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_TIMEOUT_MS`, `LLM_MAX_RETRIES`, `TWIGGY_DATA_DIR`, `SQLITE_PATH`. Ollama variables (`OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `OLLAMA_TIMEOUT_MS`, `OLLAMA_MAX_RETRIES`) are for local development unless a reachable daemon is supplied by the host.
 - Dataset: `restaurants.json` and `dishes.json` supplied as Render Secret Files under `/etc/secrets`, with `TWIGGY_DATA_DIR=/etc/secrets`. If the dataset is not supplied, the catalog is empty and search returns no results.
 - Free-tier notes: the service sleeps when idle, so the first request can take 30 to 60 seconds; SQLite data resets on restart.
 
 Live Genie chat depends on external LLM provider quota. When both providers are rate-limited, chat returns 502 and no order is placed. The MCP tools do not use an LLM; their behaviour is verified by apps/api/scripts/mcp-conformance.mjs against the live endpoint.
+
+If hosted Genie chat returns `502 {"error":"genie model unavailable"}`, the public response does not identify the provider cause. An operator with Render access should inspect the service logs for the `genie_turn` line and the `Genie model request failed` reason, plus the configured provider/model and whether the expected host settings are present. Next check the configured provider's quota, credential, and model status in its console. Render and provider credentials are account access, not values to paste into tickets, docs, chat, or logs.
 
 ## Evaluation results
 
@@ -150,9 +178,11 @@ This is one live run of 25 intents with LLM_PROVIDERS=gemini,groq. Almost all fi
 
 The per-provider usage table, per-category table, cost note, and intent-level details are in [docs/EVALUATION.md](docs/EVALUATION.md).
 
+The official 40-intent dataset has not been confirmed. A candidate archive from the challenge brief (SHA-256 `c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f`) was inspected only as a candidate: its fixtures match the local hashes, but no organizer-supplied checksum or authoritative expected-outcome mapping is available, and its 40 intents do not unambiguously map to the required outcomes. It is not treated as official and no official evaluation has been run. `apps/api/scripts/verify-official-dataset.mjs` and `packages/evals/src/official.ts` are ready to verify an official archive's checksum, ZIP structure, path safety, and fixture hashes and to validate an unambiguous mapping once supplied; the report format is in `packages/evals/OFFICIAL_REPORT_TEMPLATE.md`. A deterministic in-process fake-LLM run in `packages/evals/results/fake-llm/` (`5/25` passed) is harness validation only, not hosted model quality evidence. Separately, `packages/evals/src/officialRun.ts` exercised the 40 candidate intents end-to-end against deterministic `rules-v1` with a fixed clock and independent raw-fixture checks: `39/40` passed, with candidate intent #5 failing because Pune has no Biryani restaurant or Paneer Biryani dish, so the expected above-2000 order cannot be placed without violating availability. That run is likewise harness validation only, not an official result, and its report is kept outside the repository to avoid redistributing candidate intents.
+
 ## Limitations
 
-- Bearer tokens do not expire.
+- Bearer tokens expire 30 days after issue; `POST /api/auth/logout` also revokes the current token immediately. The frontend Disconnect action calls logout and clears local session state.
 - The eval token endpoint is public and creates a user on every call. This is intentional for the automated tests.
 - Addresses are stored as text and are not geocoded. Every user's coordinates are the centre of their city.
 - node:sqlite is experimental on Node 22 and prints a warning.
@@ -160,7 +190,7 @@ The per-provider usage table, per-category table, cost note, and intent-level de
 - Rate limits are fixed-window counters in process memory per route and client IP: 20 eval tokens, 5 signups, 10 logins, and 30 Genie chat turns per minute. They reset on restart and are not shared across instances.
 - SQLite runs in one process. It is suitable for the demo, not for production.
 - Signup returns 409 for a registered email. This reveals which emails have accounts. It is required by the brief's duplicate handling and is accepted as a trade-off.
-- Each login creates a new token, and old tokens are never removed. Acceptable for the demo.
+- Each login creates a new token; older tokens remain valid until they are explicitly revoked with logout or reach their 30-day expiry. Acceptable for the demo.
 - ETA uses straight-line distance at a fixed 20 km/h. It is not road-based.
 - Open hours are checked against Asia/Kolkata time, regardless of the user's location.
 - Search returns at most 50 restaurants.
@@ -177,14 +207,18 @@ The per-provider usage table, per-category table, cost note, and intent-level de
 - MCP uses the same bearer token header as the HTTP API; there is no MCP OAuth flow.
 - MCP tools call the existing HTTP routes through `app.inject`, so they inherit the API's guardrails and limitations.
 - Genie's preview gate is an in-memory Map per API process. It is lost on restart and is not shared across multiple processes or instances.
-- Live chat needs network access to a configured provider (Groq or Gemini) and valid credentials; a model can be slow, rate-limited, unavailable, or may reply imperfectly, although deterministic route checks and the preview gate still enforce the hard rules.
+- Live chat needs a configured provider: local Ollama or a hosted Groq/Gemini endpoint. A model can be slow, rate-limited, unavailable, or reply imperfectly; deterministic route checks and the preview gate still enforce the hard rules. For `LLM_PROVIDER=ollama`, recognized commerce/cart/confirmation intents are handled deterministically first through the existing MCP tools, while plain conversation uses Ollama and can still fail with a safe 502. The hosted production configuration is Gemini/Groq; the local fallback does not prove hosted provider readiness.
+- `qwen3.5:0.8b` is a small local model. In local verification it produced malformed tool arguments and repeated incomplete lookup calls before failing with `LLM response was invalid`. The deterministic handler avoids relying on it for supported order, cart, discovery, tracking, and confirmation flows rather than weakening guardrails.
 - On a yes turn with a live preview, the agent forces `place_order` as the named tool choice with the remembered `confirmationId`. A provider 400 on that named tool choice stops the turn and is not failed over, including to auto; no order is placed.
 - Genie places an order only on a whole-message plain confirmation; extra instructions do not place an order. See [Genie web agent](docs/API.md#genie-web-agent).
 - On a plain yes with a live preview, the server issues `place_order` itself using the stored `confirmationId` if the model does not; the model cannot choose a different one. See [Genie web agent](docs/API.md#genie-web-agent).
 - Chat history is client-supplied and limited to the last 20 messages; the server does not persist conversations or traces. It logs one structured `genie_turn` info line per completed turn without message text, tokens, keys, or tool arguments.
-- The agent makes at most six model calls per turn and does not stream responses, so a long tool chain stops with the retry message instead of continuing indefinitely.
+- The agent makes at most six model calls per turn. `/api/genie/chat/stream` streams tool events and the final guarded reply as SSE deltas after the reply is complete; it does not stream model tokens live. A long tool chain still stops with the retry message instead of continuing indefinitely.
+- Deterministic Genie supports follow-up cart changes (swap/replace, add more, remove), making a cart Jain-friendly, keeping the same restaurant for a cheaper or different safe dish, last-order questions, reordering, and explicit profile-memory commands (`remember`, `from now on`, `update my ...`). Free-form conversation outside these patterns still goes to the configured model; simple Hinglish handling and live streaming order-tracking events are not implemented.
 - Eval results come from one run against a live model. Model output varies, so repeated runs will differ.
 - The hosted demo runs on Render's free tier. It sleeps when idle and resets SQLite data on restart.
+- The frontend caches menu payloads for 60 seconds to avoid refetching them for cart and diet-filter updates, so displayed open/ETA metadata can be up to 60 seconds old; restaurant data remains server-derived.
+- Optional voice input uses the browser's Speech Recognition API when available and is not required for any flow.
 
 ## AI usage log
 
@@ -206,3 +240,5 @@ The per-provider usage table, per-category table, cost note, and intent-level de
 | 25 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Stage 6: Genie web chat and agent | Groq client, six-call agent, preview gate, shared tool execution, static Genie page, 14 Stage 6 tests, README and architecture docs; full 190-test suite and live Chrome preview/place flow passed | Live Groq 429 during a long tool chain was handled by pacing and a stronger preview prompt; only a safe error reason is logged. No existing route behavior changed |
 | 26 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Stage 7: evals | 25-intent harness, deterministic grader, tests, docs, live run report | Live run hit Groq rate limits; 23 intents recorded as infra_error after rerun; no app source changes |
 | 26 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Stage 7 recovery: grader fix, provider failover, live eval | Vacuous-pass grader fixed with clarified outcome; ordered Gemini/Groq failover; Gemini `thought_signature` preserved; `gemini-2.5-flash` returned 404 for new users and was replaced with `gemini-3.5-flash-lite`; first recovery run hit Gemini 400 from stripped `extra_content.google.thought_signature` and was fixed; fresh per-intent eval context and per-provider report; 229 tests passed; final live run 16/25 with 0 V1-V5 violations and 0 infra errors | Rejected gemini-2.5-flash (404 for new users) in favour of gemini-3.5-flash-lite; fixed a Gemini 400 caused by stripped thought_signature metadata. 3 Gemini other errors remain in provider stats. |
+| 27 Dec | OpenCode, DeepSeek v4.1 Flash (free) | Completion audit: logout/order history, deterministic guardrails, official harness validation, docs | API logout with frontend call, authenticated order history, deterministic negation/quantity/allergen/high-value second-yes handling, reply-guard threshold fix, 40-intent raw deterministic harness validation 39/40, MCP/security docs, 298 tests | Did not claim official hosted score; candidate intent #5 remains a documented availability conflict; no commit, push, or deployment |
+| 27 Dec | OpenCode, DeepSeek v4.1 Flash (free) | M4 multi-turn Genie, streaming chat UI, auth screens, order history, migrations, token expiry | SSE chat endpoint and streaming UI, signup/login/logout forms, order-history view, versioned migrations, 30-day token expiry, deterministic swap/add-more/Jain/cheaper/same-restaurant/last-order/reorder and profile-memory flows, recent-order-aware reply guard, direct cart preview/confirm with high-value acknowledgements, 310 tests | Kept preview API response shape unchanged; generic cart edits still invalidate previews instead of auto-previewing; Hinglish and live order-tracking SSE remain unimplemented |

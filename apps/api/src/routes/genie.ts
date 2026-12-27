@@ -1,17 +1,26 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { authenticate } from "../auth.js";
+import { CITY_CENTRES, type City } from "../cities.js";
 import { listCartLines, toCartResponse } from "../cart.js";
-import { GENIE_CHAT_PATH, GENIE_PATH } from "../contract.js";
+import {
+  GENIE_CHAT_PATH,
+  GENIE_CHAT_STREAM_PATH,
+  GENIE_PATH,
+} from "../contract.js";
 import type { Db } from "../db.js";
 import {
   GENIE_TIMEOUT_REPLY,
   runTurn,
   type GenieHistoryMessage,
   type GenieLlmCallable,
+  type GeniePreferences,
+  type GenieToolTrace,
 } from "../genie/agent.js";
+import { listRecentOrders } from "../orderHistory.js";
 import { readGenieConfig } from "../genie/config.js";
 import {
   createGroqLlm,
@@ -61,7 +70,20 @@ export type GenieRouteOptions = {
   timeoutMs?: number;
   clock?: () => Date;
   rateLimiter?: RateLimiter;
+  deterministicFallback?: boolean;
 };
+
+function parseAllergens(raw: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((value): value is string => typeof value === "string");
+    }
+  } catch {
+    return [];
+  }
+  return [];
+}
 
 const publicDir = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -75,6 +97,31 @@ function sendGenieFile(
 ): unknown {
   const content = readFileSync(resolve(publicDir, fileName), "utf8");
   return reply.type(contentType).send(content);
+}
+
+function writeSse(stream: PassThrough, event: Record<string, unknown>): void {
+  if (stream.destroyed || stream.writableEnded) {
+    return;
+  }
+  stream.write(`data: ${JSON.stringify(event)}\n\n`);
+}
+
+function splitReplyChunks(reply: string): string[] {
+  const chunks: string[] = [];
+  const limit = 140;
+  let start = 0;
+  while (start < reply.length) {
+    let end = Math.min(start + limit, reply.length);
+    if (end < reply.length) {
+      const boundary = reply.lastIndexOf(" ", end);
+      if (boundary > start) {
+        end = boundary + 1;
+      }
+    }
+    chunks.push(reply.slice(start, end));
+    start = end;
+  }
+  return chunks.length > 0 ? chunks : [""];
 }
 
 export function registerGenieRoutes(
@@ -99,10 +146,12 @@ export function registerGenieRoutes(
     sendGenieFile(reply, "style.css", "text/css; charset=utf-8"),
   );
 
-  app.post(
-    GENIE_CHAT_PATH,
-    { schema: genieChatSchema, attachValidation: true },
-    async (request, reply) => {
+  for (const streamMode of [false, true] as const) {
+    const chatPath = streamMode ? GENIE_CHAT_STREAM_PATH : GENIE_CHAT_PATH;
+    app.post(
+      chatPath,
+      { schema: genieChatSchema, attachValidation: true },
+      async (request, reply) => {
       const authorization = request.headers.authorization;
       const user = authenticate(db, authorization);
       if (!user || !authorization) {
@@ -131,8 +180,10 @@ export function registerGenieRoutes(
         details: {
           rounds?: number;
           tools?: Array<{ name: string; status: number }>;
+          fallback?: boolean;
         } = {},
       ) => {
+        const usedFallback = details.fallback === true;
         app.log.info(
           {
             event: "genie_turn",
@@ -140,8 +191,9 @@ export function registerGenieRoutes(
             outcome,
             rounds: details.rounds ?? 0,
             tools: details.tools ?? [],
-            provider: activeProvider,
-            model: activeModel,
+            provider: usedFallback ? "deterministic" : activeProvider,
+            model: usedFallback ? "rules-v1" : activeModel,
+            ...(usedFallback ? { fallback: true } : {}),
             elapsedMs: Math.max(0, clock().getTime() - turnStartedAt),
           },
           "genie turn completed",
@@ -238,44 +290,144 @@ export function registerGenieRoutes(
         };
       }
 
-      try {
-        const result = await runTurn({
-          app,
-          token: authorization,
-          userId: user.id,
-          history,
-          message: body.message,
-          llm,
-          clock,
-        });
-        const cart = toCartResponse(listCartLines(db, user.id));
-        const reply = checkReply(
-          result.reply,
-          cart,
-          user.budget,
-          (details, message) => app.log.warn(details, message),
-        );
-        logTurn(result.reply === GENIE_TIMEOUT_REPLY ? "timeout" : "ok", {
-          rounds: llmRounds,
-          tools: result.toolCalls.map((trace) => ({
-            name: trace.name,
-            status: trace.status,
-          })),
-        });
-        return { reply, toolCalls: result.toolCalls };
-      } catch (error) {
-        logTurn("model_error", { rounds: llmRounds });
-        app.log.warn(
-          {
-            reason:
-              error instanceof Error ? error.message : "unknown genie error",
-          },
-          "Genie model request failed",
-        );
-        return reply.code(502).send({ error: "genie model unavailable" });
-      } finally {
-        releaseTurn();
+      const executeTurn = async (
+        onTool?: (trace: GenieToolTrace) => void,
+      ): Promise<{
+        reply: string;
+        toolCalls: GenieToolTrace[];
+        fallback?: boolean;
+      }> => {
+        try {
+          const currentPreferences: GeniePreferences = {
+            city: user.city,
+            diet: user.diet as
+              | "veg"
+              | "jain"
+              | "eggetarian"
+              | "nonveg",
+            allergens: parseAllergens(user.allergens),
+            budget: user.budget,
+          };
+          const recentOrders = listRecentOrders(db, user.id);
+          const result = await runTurn({
+            app,
+            token: authorization,
+            userId: user.id,
+            history,
+            message: body.message,
+            llm,
+            clock,
+            deterministicFallback:
+              options.deterministicFallback ?? config.provider === "ollama",
+            preferences: currentPreferences,
+            recentOrders,
+            onPreferences: (updates) => {
+              const updated: GeniePreferences = {
+                city: updates.city ?? currentPreferences.city,
+                diet: updates.diet ?? currentPreferences.diet,
+                allergens: updates.allergens ?? currentPreferences.allergens,
+                budget: updates.budget ?? currentPreferences.budget,
+              };
+              const centre = CITY_CENTRES[updated.city as City];
+              db.prepare(
+                `UPDATE users
+                 SET city = ?, diet = ?, allergens = ?, budget = ?,
+                     lat = ?, lng = ?
+                 WHERE id = ?`,
+              ).run(
+                updated.city,
+                updated.diet,
+                JSON.stringify(updated.allergens),
+                updated.budget,
+                centre?.lat ?? user.lat,
+                centre?.lng ?? user.lng,
+                user.id,
+              );
+              return updated;
+            },
+            ...(onTool ? { onTool } : {}),
+          });
+          const cart = toCartResponse(listCartLines(db, user.id));
+          const historyAmounts = recentOrders.flatMap((order) => [
+            order.total,
+            ...order.items.flatMap((item) => [item.price, item.lineTotal]),
+          ]);
+          const reply = checkReply(
+            result.reply,
+            cart,
+            user.budget,
+            (details, message) => app.log.warn(details, message),
+            historyAmounts,
+          );
+          logTurn(result.reply === GENIE_TIMEOUT_REPLY ? "timeout" : "ok", {
+            rounds: llmRounds,
+            tools: result.toolCalls.map((trace) => ({
+              name: trace.name,
+              status: trace.status,
+            })),
+            ...(result.fallback ? { fallback: true } : {}),
+          });
+          return {
+            reply,
+            toolCalls: result.toolCalls,
+            ...(result.fallback ? { fallback: true } : {}),
+          };
+        } catch (error) {
+          logTurn("model_error", { rounds: llmRounds });
+          app.log.warn(
+            {
+              reason:
+                error instanceof Error ? error.message : "unknown genie error",
+            },
+            "Genie model request failed",
+          );
+          throw error;
+        } finally {
+          releaseTurn();
+        }
+      };
+
+      if (!streamMode) {
+        try {
+          return await executeTurn();
+        } catch {
+          return reply.code(502).send({ error: "genie model unavailable" });
+        }
       }
-    },
-  );
+
+      const stream = new PassThrough();
+      writeSse(stream, { type: "start" });
+      void (async () => {
+        try {
+          const payload = await executeTurn((trace) =>
+            writeSse(stream, { type: "tool", tool: trace }),
+          );
+          for (const chunk of splitReplyChunks(payload.reply)) {
+            writeSse(stream, { type: "delta", text: chunk });
+          }
+          writeSse(stream, { type: "done", ...payload });
+          if (!stream.destroyed && !stream.writableEnded) {
+            stream.write("data: [DONE]\n\n");
+            stream.end();
+          }
+        } catch {
+          writeSse(stream, {
+            type: "error",
+            error: "genie model unavailable",
+          });
+          if (!stream.destroyed && !stream.writableEnded) {
+            stream.end();
+          }
+        }
+      })();
+      return reply
+        .code(200)
+        .header("Content-Type", "text/event-stream; charset=utf-8")
+        .header("Cache-Control", "no-cache, no-transform")
+        .header("Connection", "keep-alive")
+        .header("X-Accel-Buffering", "no")
+        .send(stream);
+      },
+    );
+  }
 }

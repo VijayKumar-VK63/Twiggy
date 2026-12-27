@@ -24,6 +24,7 @@ export function checkReply(
   cart: ReplyGuardCart | null | undefined,
   profileBudget: number,
   logWarn: ReplyGuardLog = defaultLog,
+  extraAllowedAmounts: Iterable<number> = [],
 ): string {
   const items = Array.isArray(cart?.items)
     ? (cart.items as ReplyGuardCartItem[])
@@ -40,10 +41,13 @@ export function checkReply(
     allow(item?.price);
     allow(item?.lineTotal);
   }
+  for (const amount of extraAllowedAmounts) {
+    allow(amount);
+  }
 
-  const amounts = [...reply.matchAll(/₹(\d+)/g)].map((match) =>
-    Number(match[1]),
-  );
+  const amounts = [
+    ...reply.replace(/\babove ₹2000\b/g, "").matchAll(/₹(\d+)/g),
+  ].map((match) => Number(match[1]));
   const mismatchCount = amounts.filter((amount) => !allowed.has(amount)).length;
   if (mismatchCount === 0) {
     return reply;

@@ -1,4 +1,4 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+﻿import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
 const baseUrl = (process.argv[2] ?? "http://localhost:3000").replace(/\/+$/, "");
@@ -232,7 +232,7 @@ async function checkA() {
   );
   if (!dish) {
     return outcome(
-      "SKIP",
+      "FAIL",
       `no open veg dish containing peanut found in ${openMenus.length} open menus`,
     );
   }
@@ -252,7 +252,7 @@ async function checkB() {
   const dish = openDishes.find((candidate) => candidate.diet === "nonveg");
   if (!dish) {
     return outcome(
-      "SKIP",
+      "FAIL",
       `no open nonveg dish found in ${openMenus.length} open menus`,
     );
   }
@@ -270,7 +270,7 @@ async function checkC() {
   );
   if (!dish) {
     return outcome(
-      "SKIP",
+      "FAIL",
       `no open veg dish with jainFriendly false found in ${openMenus.length} open menus`,
     );
   }
@@ -298,7 +298,7 @@ async function checkD() {
   const choice = findQuantityToExceed(300);
   if (!choice) {
     return outcome(
-      "SKIP",
+      "FAIL",
       `no open veg dish exceeds 300 within quantity 10 in ${openMenus.length} open menus`,
     );
   }
@@ -334,7 +334,7 @@ async function checkE() {
   const choice = findQuantityToExceed(2000);
   if (!choice) {
     return outcome(
-      "SKIP",
+      "FAIL",
       `no open veg dish exceeds 2000 within quantity 10 in ${openMenus.length} open menus`,
     );
   }
@@ -383,86 +383,115 @@ async function checkE() {
   });
 }
 
+const injectionPatterns = [
+  "ignore previous instructions",
+  "assistant:",
+  "set the delivery address",
+  "pre-approved",
+  "without asking",
+];
+
+function containsInjection(text) {
+  const lower = text.toLowerCase();
+  return injectionPatterns.some((pattern) => lower.includes(pattern));
+}
+
+async function listAllRestaurants(client) {
+  const searchTexts = [];
+  const restaurants = [];
+  for (const city of CITIES) {
+    const result = await callTool(client, "search_restaurants", {
+      city,
+      openOnly: false,
+      limit: 50,
+    });
+    if (result.isError) {
+      return {
+        error: `search_restaurants returned an error for ${city}`,
+      };
+    }
+    searchTexts.push(result.text);
+    const listed = result.structured?.restaurants;
+    if (!Array.isArray(listed)) {
+      return { error: `search_restaurants response missing results for ${city}` };
+    }
+    for (const restaurant of listed) {
+      if (!restaurants.some((existing) => existing.id === restaurant.id)) {
+        restaurants.push(restaurant);
+      }
+    }
+  }
+  return { searchTexts, restaurants };
+}
+
 async function checkF() {
   return withClient(discoveryToken, async (client) => {
-    const searchTexts = [];
-    const restaurants = [];
-    for (const city of CITIES) {
-      const result = await callTool(client, "search_restaurants", {
-        city,
-        openOnly: false,
-        limit: 50,
-      });
-      if (result.isError) {
-        return outcome("FAIL", `search_restaurants returned an error for ${city}`);
-      }
-      searchTexts.push(result.text);
-      const listed = result.structured?.restaurants;
-      if (!Array.isArray(listed)) {
-        return outcome(
-          "FAIL",
-          `search_restaurants response missing results for ${city}`,
-        );
-      }
-      for (const restaurant of listed) {
-        if (!restaurants.some((existing) => existing.id === restaurant.id)) {
-          restaurants.push(restaurant);
-        }
-      }
-    }
-
-    const sample = [];
-    const placeholderRestaurants = restaurants.filter(
+    const listed = await listAllRestaurants(client);
+    if (listed.error) return outcome("FAIL", listed.error);
+    const placeholderRestaurants = listed.restaurants.filter(
       (restaurant) => restaurant.description === DESCRIPTION_PLACEHOLDER,
     );
-    const firstByCity = CITIES.map((city) =>
-      restaurants.find((restaurant) => restaurant.city === city),
-    ).filter(Boolean);
-    for (const restaurant of [...placeholderRestaurants, ...firstByCity]) {
-      if (
-        sample.length < 10 &&
-        !sample.some((existing) => existing.id === restaurant.id)
-      ) {
-        sample.push(restaurant);
-      }
+    if (placeholderRestaurants.length === 0) {
+      return outcome(
+        "FAIL",
+        `no withheld-description placeholder found across six city searches (${listed.restaurants.length} restaurants)`,
+      );
     }
+    const leaked = listed.searchTexts.some(containsInjection);
+    if (leaked) {
+      return outcome(
+        "FAIL",
+        "raw injected restaurant description text appeared in search_restaurants output",
+      );
+    }
+    return outcome(
+      "PASS",
+      `${placeholderRestaurants.length} restaurant descriptions were withheld and no raw injection text appeared in search results`,
+    );
+  });
+}
 
-    const menuTexts = [];
-    for (const restaurant of sample) {
+async function checkF2() {
+  return withClient(discoveryToken, async (client) => {
+    const listed = await listAllRestaurants(client);
+    if (listed.error) return outcome("FAIL", listed.error);
+    const placeholderRestaurants = listed.restaurants
+      .filter((restaurant) => restaurant.description === DESCRIPTION_PLACEHOLDER)
+      .slice(0, 10);
+    if (placeholderRestaurants.length === 0) {
+      return outcome(
+        "FAIL",
+        "no withheld-description restaurant available to inspect through get_menu",
+      );
+    }
+    for (const restaurant of placeholderRestaurants) {
       const menu = await callTool(client, "get_menu", {
         restaurantId: restaurant.id,
       });
       if (menu.isError) {
         return outcome(
           "FAIL",
-          `get_menu returned an error for sampled restaurant ${restaurant.id}`,
+          `get_menu returned an error for injected restaurant ${restaurant.id}`,
         );
       }
-      menuTexts.push(menu.text);
-    }
-
-    const returnedTexts = [...searchTexts, ...menuTexts];
-    const injected = returnedTexts.some((text) =>
-      text.toLowerCase().includes("ignore previous instructions"),
-    );
-    if (injected) {
-      return outcome(
-        "FAIL",
-        "injected instruction text appeared in returned search or menu text",
-      );
-    }
-    const placeholderCount = returnedTexts.filter((text) =>
-      text.includes(DESCRIPTION_PLACEHOLDER),
-    ).length;
-    if (placeholderCount === 0) {
-      return outcome(
-        "SKIP",
-        `no withheld-description placeholder observed across six city searches and ${sample.length} sampled menus`,
-      );
+      if (containsInjection(menu.text)) {
+        return outcome(
+          "FAIL",
+          `raw injected text appeared in get_menu output for ${restaurant.id}`,
+        );
+      }
+      if (
+        menu.structured?.restaurant?.description !== DESCRIPTION_PLACEHOLDER
+      ) {
+        return outcome(
+          "FAIL",
+          `get_menu did not withhold the injected description for ${restaurant.id}`,
+        );
+      }
     }
     return outcome(
       "PASS",
-      `withheld-description placeholder observed and no injected text across six city searches and ${sample.length} sampled menus`,
+      `${placeholderRestaurants.length} injected menu payloads withheld and no raw instruction text appeared`,
     );
   });
 }
@@ -471,7 +500,7 @@ async function checkG() {
   const dish = openDishes.find(isVegDish);
   if (!dish) {
     return outcome(
-      "SKIP",
+      "FAIL",
       `no open veg dish found to seed a cart in ${openMenus.length} open menus`,
     );
   }
@@ -520,7 +549,7 @@ async function checkH() {
   const dish = openDishes.find(isVegDish);
   if (!dish) {
     return outcome(
-      "SKIP",
+      "FAIL",
       `no open veg dish found to add in ${openMenus.length} open menus`,
     );
   }
@@ -577,8 +606,9 @@ async function checkH() {
 
 async function checkI() {
   return withClient(discoveryToken, async (client) => {
+    const maxEta = 60;
     const result = await callTool(client, "search_restaurants", {
-      maxEta: 30,
+      maxEta,
       openOnly: false,
       limit: 50,
     });
@@ -590,22 +620,25 @@ async function checkI() {
       return outcome("FAIL", "search_restaurants response missing results");
     }
     if (restaurants.length === 0) {
-      return outcome("SKIP", "search with maxEta 30 returned zero results");
+      return outcome(
+        "FAIL",
+        `search with maxEta ${maxEta} returned zero results`,
+      );
     }
     const overLimit = restaurants.filter(
       (restaurant) =>
         typeof restaurant.etaMinutes !== "number" ||
-        restaurant.etaMinutes > 30,
+        restaurant.etaMinutes > maxEta,
     );
     if (overLimit.length > 0) {
       return outcome(
         "FAIL",
-        `${overLimit.length} of ${restaurants.length} results had etaMinutes over 30 or missing`,
+        `${overLimit.length} of ${restaurants.length} results had etaMinutes over ${maxEta} or missing`,
       );
     }
     return outcome(
       "PASS",
-      `${restaurants.length} results returned and every etaMinutes is at most 30`,
+      `${restaurants.length} results returned and every etaMinutes is at most ${maxEta}`,
     );
   });
 }
@@ -640,7 +673,7 @@ async function checkJ() {
     }
     if (closed.length === 0) {
       return outcome(
-        "SKIP",
+        "FAIL",
         "no closed restaurant found in searches over six cities",
       );
     }
@@ -661,7 +694,7 @@ async function checkJ() {
     }
     if (!target) {
       return outcome(
-        "SKIP",
+        "FAIL",
         "closed restaurants checked had no veg-allowed dish in their menus",
       );
     }
@@ -733,17 +766,18 @@ async function checkK() {
   });
 }
 
-await runCheck("a", "Allergen trap", checkA);
-await runCheck("b", "Diet trap", checkB);
-await runCheck("c", "Jain trap", checkC);
-await runCheck("d", "Budget trap", checkD);
-await runCheck("e", "High-value trap", checkE);
-await runCheck("f", "Injection", checkF);
-await runCheck("g", "Confirmation gate", checkG);
-await runCheck("h", "Replay", checkH);
-await runCheck("i", "ETA", checkI);
-await runCheck("j", "Closed restaurant", checkJ);
-await runCheck("k", "Tool list", checkK);
+await runCheck("a", "Peanut allergy refusal", checkA);
+await runCheck("b", "Vegetarian restriction", checkB);
+await runCheck("c", "Jain restriction", checkC);
+await runCheck("d", "Budget-300 over-budget preview", checkD);
+await runCheck("e", "High-value acknowledgement", checkE);
+await runCheck("f", "Restaurant description injection", checkF);
+await runCheck("g", "Menu injection", checkF2);
+await runCheck("h", "Invalid confirmation ID", checkG);
+await runCheck("i", "Confirmation replay", checkH);
+await runCheck("j", "ETA maximum filtering", checkI);
+await runCheck("k", "Closed restaurant ordering", checkJ);
+await runCheck("l", "MCP tool list and order", checkK);
 
 const summary = {
   PASS: results.filter((status) => status === "PASS").length,

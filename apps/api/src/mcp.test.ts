@@ -205,7 +205,7 @@ describe("MCP server", () => {
     expect(response.body).toBe('{"error":"unauthorized"}');
   });
 
-  it("lists exactly the eight expected tools", async () => {
+  it("lists exactly the ten expected tools", async () => {
     const client = await createClient();
     const listed = await client.listTools();
     expect(listed.tools.map((tool) => tool.name)).toEqual([

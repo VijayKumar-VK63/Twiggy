@@ -396,6 +396,24 @@ export function registerOrderRoutes(
     },
   );
 
+  app.get(ORDERS_PATH, async (request, reply) => {
+    const user = authenticate(db, request.headers.authorization);
+    if (!user) {
+      return reply.code(401).send({ error: "unauthorized" });
+    }
+    const now = clock();
+    const rows = db
+      .prepare(
+        `SELECT id, user_id, restaurant_id, items, total, placed_at,
+                cancelled_at, prep_minutes, eta_minutes
+         FROM orders
+         WHERE user_id = ?
+         ORDER BY placed_at DESC, id DESC`,
+      )
+      .all(user.id) as OrderRow[];
+    return rows.map((row) => toOrderView(row, now));
+  });
+
   app.get(`${ORDERS_PATH}/:id`, async (request, reply) => {
     const user = authenticate(db, request.headers.authorization);
     if (!user) {

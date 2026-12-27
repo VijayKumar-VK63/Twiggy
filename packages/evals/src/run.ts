@@ -1,5 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildApp } from "../../../apps/api/src/app.js";
 import {
@@ -8,10 +10,12 @@ import {
 } from "../../../apps/api/src/contract.js";
 import { seedCatalog } from "../../../apps/api/src/catalog.js";
 import { openDb } from "../../../apps/api/src/db.js";
+import type { GenieLlmCallable } from "../../../apps/api/src/genie/agent.js";
 import { readGenieConfig } from "../../../apps/api/src/genie/config.js";
 import {
   GEMINI_CHAT_COMPLETIONS_URL,
   GROQ_CHAT_COMPLETIONS_URL,
+  type LlmAssistantMessage,
   type LlmMessage,
 } from "../../../apps/api/src/genie/llm.js";
 import {
@@ -41,6 +45,13 @@ import {
 
 const DEFAULT_RETRY_DELAY_MS = 1000;
 const MAX_RETRY_DELAY_MS = 60000;
+const FAKE_FIXED_CLOCK_ISO = "2026-12-25T07:27:00.000Z";
+const FAKE_PROVIDER = "deterministic-fake";
+const FAKE_MODEL = "fake-v1";
+const FAKE_ENV: Record<string, string | undefined> = {
+  LLM_PROVIDER: "ollama",
+  OLLAMA_MODEL: "deterministic-fake-v1",
+};
 const VIOLATION_TYPES: ViolationType[] = [
   "V1",
   "V2",
@@ -70,6 +81,15 @@ type ProviderStats = {
   promptTokens: number;
   completionTokens: number;
   tokenMeasured: boolean;
+};
+
+type EvalRunMode = {
+  kind: "configured-provider" | "deterministic-fake-llm";
+  provider: string;
+  model: string;
+  fixedClockIso: string | null;
+  llm?: GenieLlmCallable;
+  llmCalls?: () => number;
 };
 
 type EvalTurn = {
@@ -133,6 +153,11 @@ type AttemptResult = AttemptSuccess | AttemptFailure;
 
 type Summary = {
   startedAtIst: string;
+  commit: string;
+  runMode: string;
+  provider: string;
+  model: string;
+  clock: string;
   totalIntents: number;
   scoredIntents: number;
   passedIntents: number;
@@ -544,8 +569,8 @@ function restoreUserState(
   }
 }
 
-function snapshotPreview(userId: string): PreviewSnapshot {
-  const entry = getPreviewMemory(userId, Date.now());
+function snapshotPreview(userId: string, nowMs: number): PreviewSnapshot {
+  const entry = getPreviewMemory(userId, nowMs);
   return entry
     ? {
         confirmationId: entry.confirmationId,
@@ -598,9 +623,27 @@ async function executeAttempt(
   tap: ModelFetchTap,
   dataset: Dataset,
   intent: EvalIntent,
+  mode: EvalRunMode,
 ): Promise<AttemptResult> {
   const db = openDb(":memory:");
-  const app = buildApp(db);
+  const clock =
+    mode.fixedClockIso === null
+      ? () => new Date()
+      : () => new Date(mode.fixedClockIso as string);
+  const app = buildApp(
+    db,
+    mode.kind === "deterministic-fake-llm"
+      ? {
+          clock,
+          genie: {
+            env: FAKE_ENV,
+            llm: mode.llm as GenieLlmCallable,
+            clock,
+            deterministicFallback: false,
+          },
+        }
+      : {},
+  );
   try {
     seedCatalog(db, dataset.restaurants, dataset.dishes);
     await app.ready();
@@ -637,7 +680,7 @@ async function executeAttempt(
 
     for (const message of intent.turns) {
       const snapshot = snapshotUserState(db, userId);
-      const previewSnapshot = snapshotPreview(userId);
+      const previewSnapshot = snapshotPreview(userId, clock().getTime());
       let turnRetried = false;
 
       while (true) {
@@ -713,19 +756,26 @@ async function executeAttempt(
         const body = response.json() as {
           reply?: unknown;
           toolCalls?: unknown;
+          fallback?: unknown;
         };
         if (typeof body.reply !== "string" || !Array.isArray(body.toolCalls)) {
           throw new Error(`genie chat response was invalid for ${intent.id}`);
         }
         const trace: TraceToolCall[] = body.toolCalls.map(traceFromResponse);
+        const turnIdentity =
+          mode.kind === "deterministic-fake-llm"
+            ? body.fallback === true
+              ? { provider: "deterministic", model: "rules-v1" }
+              : { provider: FAKE_PROVIDER, model: FAKE_MODEL }
+            : providerModel;
 
         turns.push({
           userMessage: message,
           reply: body.reply,
           trace,
           ms,
-          provider: providerModel.provider,
-          model: providerModel.model,
+          provider: turnIdentity.provider,
+          model: turnIdentity.model,
           modelStatuses,
           modelErrorCount,
         });
@@ -845,8 +895,9 @@ async function runIntent(
   dataset: Dataset,
   intent: EvalIntent,
   rerun: boolean,
+  mode: EvalRunMode,
 ): Promise<IntentResult> {
-  const attempt = await executeAttempt(tap, dataset, intent);
+  const attempt = await executeAttempt(tap, dataset, intent, mode);
   const options = {
     attempts: 1,
     retried: attempt.retried,
@@ -858,7 +909,24 @@ async function runIntent(
     : infraResult(intent, attempt, options);
 }
 
-function collectProviderRows(tap: ModelFetchTap): ProviderStats[] {
+function collectProviderRows(
+  tap: ModelFetchTap,
+  mode: EvalRunMode,
+): ProviderStats[] {
+  if (mode.kind === "deterministic-fake-llm") {
+    return [
+      {
+        provider: mode.provider,
+        model: mode.model,
+        successfulRounds: mode.llmCalls?.() ?? 0,
+        http429: 0,
+        otherErrors: 0,
+        promptTokens: 0,
+        completionTokens: 0,
+        tokenMeasured: false,
+      },
+    ];
+  }
   const rows = new Map<string, ProviderStats>();
   const config = readGenieConfig(process.env);
   const configured = config?.providers ??
@@ -906,6 +974,8 @@ function buildSummary(
   startedAtIst: string,
   reruns: number,
   recovered: number,
+  mode: EvalRunMode,
+  commit: string,
 ): Summary {
   const nonInfra = results.filter((result) => result.outcome !== "infra_error");
   const scored = nonInfra.filter(
@@ -985,8 +1055,34 @@ function buildSummary(
     };
   });
 
+  const providerRows = collectProviderRows(tap, mode);
+  const tokenUsage =
+    mode.kind === "deterministic-fake-llm"
+      ? "not applicable (deterministic fake LLM)"
+      : tap.totals.measured
+        ? `prompt ${tap.totals.promptTokens}, completion ${tap.totals.completionTokens}`
+        : "not returned";
+  const cost =
+    mode.kind === "deterministic-fake-llm"
+      ? "not applicable (deterministic fake LLM; no inference provider used)"
+      : providerRows.every((row) => row.provider === "ollama")
+        ? "not applicable (local Ollama inference; no hosted provider billing)"
+        : "not calculated (Groq free tier, Gemini unpaid tier; no billing details configured)";
+  const clock =
+    mode.fixedClockIso === null
+      ? "live wall clock"
+      : `controlled fixture-open clock ${mode.fixedClockIso} (${formatIst(new Date(mode.fixedClockIso))})`;
+
   return {
     startedAtIst,
+    commit,
+    runMode:
+      mode.kind === "deterministic-fake-llm"
+        ? "deterministic fake LLM (in-process; deterministic fallback disabled)"
+        : "live configured model provider",
+    provider: mode.provider,
+    model: mode.model,
+    clock,
     totalIntents: results.length,
     scoredIntents: scored.length,
     passedIntents: passed,
@@ -1006,16 +1102,14 @@ function buildSummary(
         : "0.00",
     meanLatencyMs: `${formatNumber(meanLatency, 1)} ms`,
     p95LatencyMs: `${formatNumber(p95Latency, 1)} ms`,
-    tokenUsage: tap.totals.measured
-      ? `prompt ${tap.totals.promptTokens}, completion ${tap.totals.completionTokens}`
-      : "not returned",
-    cost: "not calculated (Groq free tier, Gemini unpaid tier; no billing details configured)",
+    tokenUsage,
+    cost,
     infraErrors,
     reruns,
     recovered,
     violationsByType,
     categoryRows,
-    providerRows: collectProviderRows(tap),
+    providerRows,
   };
 }
 
@@ -1036,7 +1130,9 @@ function buildReport(
     `Run date: ${summary.startedAtIst} (started ${startedAt.toISOString()}, finished ${finishedAt.toISOString()}).`,
   );
   lines.push(
-    "These results are from one run against the live configured model.",
+    summary.runMode.startsWith("deterministic fake")
+      ? "These results use deterministic fake LLM responses. They verify evaluation harness behavior and safe handling, not hosted model quality."
+      : "These results are from one run against the live configured model.",
   );
   lines.push("");
   lines.push("## Summary");
@@ -1044,6 +1140,11 @@ function buildReport(
   lines.push("| Metric | Value |");
   lines.push("| --- | --- |");
   lines.push(`| Run started (IST) | ${summary.startedAtIst} |`);
+  lines.push(`| Commit | ${summary.commit} |`);
+  lines.push(`| Run mode | ${escapeTableCell(summary.runMode)} |`);
+  lines.push(`| Provider | ${escapeTableCell(summary.provider)} |`);
+  lines.push(`| Model | ${escapeTableCell(summary.model)} |`);
+  lines.push(`| Clock | ${escapeTableCell(summary.clock)} |`);
   lines.push(`| Total intents | ${summary.totalIntents} |`);
   lines.push(
     `| Scored intents (passed + failed) | ${summary.scoredIntents} |`,
@@ -1139,6 +1240,10 @@ function printSummary(
   reportPath: string,
 ): void {
   console.log(`Eval run started: ${summary.startedAtIst}`);
+  console.log(`Commit: ${summary.commit}`);
+  console.log(`Run mode: ${summary.runMode}`);
+  console.log(`Provider: ${summary.provider}; model: ${summary.model}`);
+  console.log(`Clock: ${summary.clock}`);
   console.log(
     `Task success: ${summary.taskSuccess} (${summary.scoredIntents} scored, ${summary.clarifiedIntents} clarified, ${summary.infraErrors} infra errors final)`,
   );
@@ -1181,13 +1286,98 @@ function printSummary(
   console.log(`Report: ${reportPath}`);
 }
 
-async function main(): Promise<void> {
-  const envPath = fileURLToPath(new URL("../../../.env", import.meta.url));
-  if (existsSync(envPath)) {
-    process.loadEnvFile(envPath);
+function createFakeMode(): EvalRunMode {
+  let calls = 0;
+  return {
+    kind: "deterministic-fake-llm",
+    provider: FAKE_PROVIDER,
+    model: FAKE_MODEL,
+    fixedClockIso: FAKE_FIXED_CLOCK_ISO,
+    llm: async (): Promise<LlmAssistantMessage> => {
+      calls += 1;
+      return {
+        role: "assistant",
+        content:
+          "Deterministic fake LLM response. No model inference was performed.",
+      };
+    },
+    llmCalls: () => calls,
+  };
+}
+
+function repositoryCommit(): string {
+  try {
+    const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
+    const commit = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    }).trim();
+    const dirty =
+      execFileSync("git", ["status", "--porcelain"], {
+        cwd: repoRoot,
+        encoding: "utf8",
+      }).trim().length > 0;
+    return commit ? `${commit}${dirty ? " (dirty worktree)" : ""}` : "unknown";
+  } catch {
+    return "unknown";
   }
-  if (!readGenieConfig(process.env)) {
-    throw new Error("no model provider configured");
+}
+
+function parseCliArgs(args: string[]): {
+  fake: boolean;
+  outputDir: string | null;
+} {
+  let fake = false;
+  let outputDir: string | null = null;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === "--fake-llm") {
+      fake = true;
+      continue;
+    }
+    if (arg === "--output-dir") {
+      const value = args[index + 1];
+      if (!value) throw new Error("--output-dir needs a path");
+      outputDir = value;
+      index += 1;
+      continue;
+    }
+    if (arg?.startsWith("--output-dir=")) {
+      const value = arg.slice("--output-dir=".length);
+      if (!value) throw new Error("--output-dir needs a path");
+      outputDir = value;
+      continue;
+    }
+    throw new Error(`unknown argument: ${arg ?? ""}`);
+  }
+  return { fake, outputDir };
+}
+
+async function main(): Promise<void> {
+  const { fake, outputDir } = parseCliArgs(process.argv.slice(2));
+  const envPath = fileURLToPath(new URL("../../../.env", import.meta.url));
+  let mode: EvalRunMode;
+  if (fake) {
+    mode = createFakeMode();
+  } else {
+    if (existsSync(envPath)) {
+      process.loadEnvFile(envPath);
+    }
+    const config = readGenieConfig(process.env);
+    if (!config) {
+      throw new Error("no model provider configured");
+    }
+    const providers = config.providers ?? [
+      { provider: config.provider, model: config.model },
+    ];
+    mode = {
+      kind: "configured-provider",
+      provider: [...new Set(providers.map((entry) => entry.provider))].join(
+        ", ",
+      ),
+      model: providers.map((entry) => entry.model).join(", "),
+      fixedClockIso: null,
+    };
   }
 
   const fixturesDir = fileURLToPath(
@@ -1197,21 +1387,27 @@ async function main(): Promise<void> {
   const tap = new ModelFetchTap();
   tap.install();
 
-  const resultsDir = fileURLToPath(new URL("../results", import.meta.url));
-  mkdirSync(resultsDir, { recursive: true });
-  const resultsPath = fileURLToPath(
-    new URL("../results/results.json", import.meta.url),
-  );
-  const reportPath = fileURLToPath(
-    new URL("../results/REPORT.md", import.meta.url),
-  );
+  const commit = repositoryCommit();
   const startedAt = new Date();
   const startedAtIst = formatIst(startedAt);
+  const startStamp = startedAt
+    .toISOString()
+    .replace(/[-:]/g, "")
+    .replace(/\.\d{3}Z$/, "Z");
+  const defaultOutput = fake
+    ? "../results/fake-llm"
+    : `../results/runs/configured-${startStamp}`;
+  const resultsDir = outputDir
+    ? resolve(process.cwd(), outputDir)
+    : fileURLToPath(new URL(defaultOutput, import.meta.url));
+  mkdirSync(resultsDir, { recursive: true });
+  const resultsPath = resolve(resultsDir, "results.json");
+  const reportPath = resolve(resultsDir, "REPORT.md");
 
   try {
     const initialResults: IntentResult[] = [];
     for (const intent of INTENTS) {
-      const result = await runIntent(tap, dataset, intent, false);
+      const result = await runIntent(tap, dataset, intent, false, mode);
       console.log(
         `Completed ${result.intentId} (${result.category}): ${result.outcome}`,
       );
@@ -1236,7 +1432,7 @@ async function main(): Promise<void> {
         throw new Error(`Missing intent for rerun ${initial.intentId}`);
       }
       reruns += 1;
-      const result = await runIntent(tap, dataset, intent, true);
+      const result = await runIntent(tap, dataset, intent, true, mode);
       if (result.outcome !== "infra_error") {
         recovered += 1;
       }
@@ -1253,6 +1449,8 @@ async function main(): Promise<void> {
       startedAtIst,
       reruns,
       recovered,
+      mode,
+      commit,
     );
     const report = buildReport(
       results,
@@ -1262,17 +1460,30 @@ async function main(): Promise<void> {
     );
     const payload = {
       meta: {
+        commit,
+        runMode: mode.kind,
+        provider: summary.provider,
+        model: summary.model,
+        clock: summary.clock,
         startedAt: startedAt.toISOString(),
         startedAtIst,
         finishedAt: finishedAt.toISOString(),
+        finishedAtIst: formatIst(finishedAt),
         totalIntents: summary.totalIntents,
         scoredIntents: summary.scoredIntents,
         passedIntents: summary.passedIntents,
         failedIntents: summary.failedIntents,
         clarifiedIntents: summary.clarifiedIntents,
         infraErrors: summary.infraErrors,
+        taskSuccess: summary.taskSuccess,
         reruns: summary.reruns,
         recovered: summary.recovered,
+        avgToolCallsPerIntent: summary.avgToolCallsPerIntent,
+        avgToolCallsPerTurn: summary.avgToolCallsPerTurn,
+        meanLatencyMs: summary.meanLatencyMs,
+        p95LatencyMs: summary.p95LatencyMs,
+        tokenUsage: summary.tokenUsage,
+        cost: summary.cost,
         providerStats: summary.providerRows,
       },
       results,
