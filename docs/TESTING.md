@@ -7,7 +7,7 @@ npm install
 npm test
 ```
 
-Verified on 27 December 2026 with fixtures present: **362 passing** (`271` API, `36` core, `20` data, `35` evals).
+Verified on 27 December 2026 with fixtures present: **369 passing** (`278` API, `36` core, `20` data, `35` evals). Implementation commit `3132307` passed CI run 22.
 
 Without `packages/data/fixtures/` the data integration tests are skipped with a warning. Set `TWIGGY_REQUIRE_FIXTURES=1` to make a missing fixture directory fail instead.
 
@@ -17,7 +17,8 @@ The frontend checks run as part of the API suite:
 
 - `apps/api/src/genieFrontend.test.ts` preserves the minimal legacy page contract.
 - `apps/api/src/genieFrontend.ui.test.ts` executes the full frontend script in a VM with a DOM harness. It covers discovery, menu guardrails, cart and drawer focus, direct cart preview and confirmation with high-value/over-budget acknowledgements and preview invalidation after cart changes, loading/empty/error/retry states, 60-second menu-cache expiry, 401 session clearing, signup/login/logout controls, streaming chat, order history, profile editing, tracking cleanup, voice input, menu-derived diet filters, reduced-motion scrolling, and logout revocation.
-- `apps/api/src/genie.providers.test.ts` includes deterministic multi-turn coverage for swap/add-more/cheaper/Jain/non-veg flows, last-order and reorder, preference memory persistence (including replacement/removal of allergens), unsafe swaps, and SSE ordering.
+- `apps/api/src/genie.providers.test.ts` includes deterministic multi-turn coverage for swap/add-more/cheaper/Jain/non-veg flows, last-order and reorder, preference memory persistence (including replacement/removal of allergens), unsafe swaps, SSE ordering, grounded best-dish discovery, and the honest missing-cuisine reply that lists available open city cuisines without upstream fetches.
+- `apps/api/src/genie.test.ts` verifies model-side `search_restaurants` filter sanitization before strict validation (`maxEta` 1–240, `minRating` 0–5, `limit` 1–50, `priceBand` 1–3, `q` at most 100 characters). `apps/api/src/mcp.test.ts` covers shared tool-schema boundaries and narrow string-number/boolean normalization; the agent range bounds live only in the Genie agent. `apps/api/src/replyGuard.test.ts` covers grounded no-result replies.
 - `apps/api/src/genie.language.test.ts` covers English/Hindi/Hinglish normalization, confirmation variants, deterministic language flows, and the authenticated `/api/genie/context` endpoint.
 - `apps/api/src/groups.test.ts` covers group lifecycle limits, one-time SHA-256-digest invitations and rotation/revocation, join/leave/remove/cancel permissions, menu filtering, collaborative basket ownership/aggregation, revisions, budgets/guardrails, profile-change invalidation, preview invalidation, high-value acknowledgement, immutable contributions, idempotent checkout, order tracking/cancellation, and expiry. `packages/core/src/groups.test.ts` covers pure group constants/helpers.
 - `apps/api/src/orders.test.ts` includes idempotency replay, header/body precedence, concurrent retry, failed-ack non-reservation, cross-key/per-user isolation, and live order SSE streaming/heartbeat/terminal/capacity behavior. `apps/api/src/mcp.test.ts` includes MCP idempotency replay.
@@ -47,6 +48,7 @@ Last local run after the completion changes:
 
 - MCP conformance: `PASS=12 FAIL=0 SKIP=0`.
 - Phase 0 scenario: all three turns passed under the controlled clock.
+- Phase 1 local Ollama: three repeated requests for `"what is the best biryani under 600"` returned the grounded reply `"I couldn't find an open Biryani restaurant in Bengaluru. Available cuisines in Bengaluru: Chinese, Desserts, North Indian, South Indian, Street Food."` with two `200` search calls and no tool errors. A free-form query produced no `400` after sanitization but reached the six-call retry reply; that remains a documented limitation.
 
 The normal `npm run dev:api` entrypoint uses the live wall clock. Fixture restaurants are open 10:00–02:00 Asia/Kolkata; outside that window use the controlled-clock harness described in [DEMO.md](DEMO.md) and [failure-log.md](failure-log.md).
 

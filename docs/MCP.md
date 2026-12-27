@@ -31,7 +31,9 @@ Every MCP request requires the same `Authorization: Bearer <token>` header as th
 | `track_order` | `orderId` | `GET /api/orders/:id` |
 | `cancel_order` | `orderId` | `POST /api/orders/:id/cancel` |
 
-Input schemas reject unknown fields. `search_restaurants` accepts `openOnly` as a boolean; the HTTP query uses `"true"` or `"false"`. `place_order` requires a `confirmationId` returned by `preview_order`; the server does not invent one. `idempotencyKey` is optional, trimmed, and limited to 200 characters; the body value takes precedence if `idempotency-key` is also present.
+Input schemas reject unknown fields and keep strict bounds. `search_restaurants` accepts `openOnly` as a boolean; the HTTP query uses `"true"` or `"false"`. `place_order` requires a `confirmationId` returned by `preview_order`; the server does not invent one. `idempotencyKey` is optional, trimmed, and limited to 200 characters; the body value takes precedence if `idempotency-key` is also present.
+
+Direct MCP filter bounds are never widened or clamped: out-of-range `maxEta`, `minRating`, `limit`, or `priceBand` values fail the strict schema (shared execution returns `400 {"error":"invalid tool arguments",...}`; the MCP protocol may surface its own input-validation error). Existing narrow normalization of string-encoded numbers/booleans and dropped unknown fields is unchanged. The optional model-facing Genie loop separately applies range bounds before invoking the same strict tool executor; that agent-only normalization is documented in [API.md](API.md#genie-web-agent).
 
 Successful calls return the route JSON as both `structuredContent` and JSON text. A route response with status `400` or higher returns `isError: true` with the route's error text. A `place_order` replay for the same user and idempotency key returns the existing order with `idempotent: true` as a successful result. Full request and response semantics are in [API.md](API.md).
 

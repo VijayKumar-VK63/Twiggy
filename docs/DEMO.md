@@ -55,7 +55,7 @@ Open `http://localhost:3000/genie` in a desktop browser. The expected health res
 
 ## 2:35–3:00 — Evidence and honest status
 
-- Local verification: 362 passing tests across API, core, data, and evals, including group ordering, order idempotency/live SSE, chat SSE, security hardening, and multilingual context; MCP conformance `12/12`; three-turn controlled-clock local scenario passed; one historical hosted 25-intent run scored `16/25` with `0` V1-V5 safety violations and `0` final infrastructure errors.
+- Local verification: 369 passing tests across API, core, data, and evals, including group ordering, order idempotency/live SSE, chat SSE, security hardening, multilingual context, bounded model search filters, and grounded discovery/no-result replies; MCP conformance `12/12`; three-turn controlled-clock local scenario passed; repeated local Ollama requests for `"what is the best biryani under 600"` returned the grounded Bengaluru cuisine-availability reply with no `400`; one historical hosted 25-intent run scored `16/25` with `0` V1-V5 safety violations and `0` final infrastructure errors.
 - Production: public `/health` and `/genie` serve an older process, but hosted Genie chat returned `502 genie model unavailable`; its cause and provider quota cannot be verified without Render/provider access.
 - Official 40-intent evaluation: not run. Only an unconfirmed candidate archive exists; no authoritative checksum or expected-outcome mapping is available. A separate deterministic raw-intent harness validation scored `39/40`, with intent #5 failing because Pune has no Paneer Biryani available.
 - Do not cite the fake-LLM `5/25` harness check, the deterministic `39/40` raw-intent validation, or the 25-intent `16/25` hosted run as official results.

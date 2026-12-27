@@ -31,7 +31,7 @@ Local fixtures are read from `packages/data/fixtures/`. Without them the catalog
 
 ## Render configuration
 
-- Live service: `https://twiggy-5jod.onrender.com` (the currently deployed process is older than the local working tree).
+- Live service: `https://twiggy-5jod.onrender.com` (the currently deployed process is older than implementation commit `3132307`).
 - Branch: `main`; build command `npm install`; start command `npm run start -w @twiggy/api`; `NODE_VERSION=22`.
 - Set only environment variable names in versioned files. Put values in the host's secret settings.
 - Provider settings: `LLM_PROVIDER` (`gemini`, `groq`, or `ollama`) or an explicit `LLM_PROVIDERS` chain; `GEMINI_API_KEY`/`GEMINI_MODEL`, `GROQ_API_KEY`/`GROQ_MODEL`, or `OLLAMA_*` as appropriate. Optional tuning: `LLM_TIMEOUT_MS`, `LLM_MAX_RETRIES`, `OLLAMA_TIMEOUT_MS`, `OLLAMA_MAX_RETRIES`.
@@ -48,5 +48,5 @@ Provider failover occurs only for configured providers on HTTP 429, HTTP 5xx, or
 
 - Apply [SECURITY.md](SECURITY.md) checks before any release. In-memory rate limits, preview/group confirmation state, and order-stream capacity counters are per process and reset on restart; body limits are 16 KiB by default and for `/mcp`, 64 KiB for Genie chat/stream.
 - Keep the `main` branch deployable; roll back by deploying the previous known-good commit in the host dashboard.
-- The repository is uncommitted in this working tree. Commit only after reviewing `git status`, diffs, tests, and secret scans; never stage `.env`, local databases, fixtures, or reference repositories.
+- Implementation commit `3132307` is pushed to `main` and passed GitHub Actions CI run 22; documentation updates are committed separately. Before any code commit, review `git status`, diffs, tests, and secret scans; never stage `.env`, local databases, fixtures, or reference repositories.
 - No deployment is performed by the test or documentation commands in this repository.

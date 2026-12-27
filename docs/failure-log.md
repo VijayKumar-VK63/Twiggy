@@ -148,7 +148,7 @@ Entries are added during development, one per real failure.
 
 - Advisory: GHSA-mrhx-c7xc-m3w5 (high), zod `<4.6.6`, installed version `3.25.76`.
 - Risk: Zod can exhaust memory while validating oversized constrained collections. Zod parses untrusted input on the MCP and Genie tool paths, so the advisory is treated as possibly reachable from a public request.
-- Current mitigations: `/mcp` and `/api/genie/chat` require a bearer token from a registered or eval-created user, and the request body is capped by Fastify's default `bodyLimit` of `1048576` bytes (1 MiB).
+- Current mitigations: `/mcp` and `/api/genie/chat` require a bearer token from a registered or eval-created user; `/mcp` and default JSON bodies are capped at 16 KiB, Genie chat/stream at 64 KiB, and route rate limits apply.
 - Fix: upgrade to `zod@4.6.7`; this is a breaking change.
 - Status: open, deferred past deadline
 
@@ -200,3 +200,32 @@ Entries are added during development, one per real failure.
 - Cause: explicit `behavior: "smooth"` overrides CSS reduced-motion settings, and the drawer's closing-delay visibility transition kept `cart-close` unfocusable at the moment `openCartDrawer()` called `focus()`.
 - Fix: add a guarded `scrollBehavior()` helper using `matchMedia("(prefers-reduced-motion: reduce)")` at all five explicit smooth-scroll sites; make opening visibility immediate and closing visibility delayed in CSS; zero the reduced-motion transition delay. Browser re-audit after the fix shows the drawer focus moving to `cart-close` while visible and returning to `cart-button` on close, and reduced-motion brand-click scrolling jumping from `1070` to `0` with a single scroll event (normal motion still animates). Added VM regression tests for the motion/focus fixes and for loading/empty/error states, 60-second menu-cache expiry, and 401 session clearing; the two frontend test files pass 6 tests total. Status: fixed locally.
 - Note: an initial apparent skip-link focus failure was a headless frame-throttling artifact; after `Page.bringToFront` and animation frames, `.skip-link:focus` moved from `-64px` to `0px` within 120 ms with a visible outline. No skip-link defect was logged.
+
+## 2026-12-27 — Phase 1 local best-dish query produced a 400 and ungrounded reply
+
+- Evidence: pre-fix local request `"what is the best biryani under 600"` against the real API with `LLM_PROVIDERS=ollama`, model `qwen3.5:0.8b`, and the Bengaluru/veg/₹600 evaluation profile took `18482 ms`. Tool traces were `search_restaurants:200` (round 0), `search_restaurants:400 invalid tool arguments` (round 1), and `search_restaurants:200` (round 2), followed by the ungrounded final reply `"Your cart has 0 item(s), total ₹0."` The process log recorded `outcome:"ok"`, `rounds:4`, and one `invalid tool arguments` warning with `issueCount:1`.
+- Cause: the small model treated the rupee budget as `maxEta`; a controlled reproduction identified `issuePaths:["maxEta"]` / `issueCodes:["too_big"]`. There was no deterministic handler for the question form, so after the rejected call the model produced a generic ungrounded reply instead of reporting real city availability. The catalog has no open Biryani restaurant in Bengaluru.
+- Fix: added deterministic question-form discovery recognition and recommendation stopwords, added a grounded `unavailableCuisineReply` that performs a secondary city search with `limit: 50` and lists only cuisines actually returned, clarified in the system prompt and tool schema that `maxEta` is delivery minutes rather than a rupee budget, and bounded model-generated optional `search_restaurants` filters before strict validation. Direct MCP schemas were not relaxed.
+- Verification: the full suite passed `369` tests (`278` API, `36` core, `20` data, `35` evals), including new sanitizer, grounded cuisine-discovery, and no-result tests. Three repeated live local requests for the exact phrase returned `fallback:true`, two `search_restaurants:200` traces (`deterministic/rules-v1`), and the identical grounded reply `"I couldn't find an open Biryani restaurant in Bengaluru. Available cuisines in Bengaluru: Chinese, Desserts, North Indian, South Indian, Street Food."` with no 400. Commit `3132307` passed CI run 22.
+- Status: fixed for the exact query and guarded search-argument bounds; the free-form model limitation below remains open.
+
+## 2026-12-27 — Phase 1 diagnostic logging exposed schema field paths
+
+- Evidence: local privacy assertions for invalid-tool logging caught diagnostic `issuePaths`/`issueCodes` fields added to `apps/api/src/mcp/tools.ts`; the expected warning/generic error contract exposed only the tool name and issue count.
+- Cause: diagnostic fields intended to identify the out-of-range search filter were included in the normal invalid-argument response/log path, which could reveal internal schema field names to callers and logs.
+- Fix: reverted the diagnostic fields from the MCP tool path. Direct invalid arguments still return the generic `invalid tool arguments` response and log only `{ tool, issueCount }`; the agent-only adjustment warning logs `{ tool, adjustedFields }` without argument values.
+- Verification: privacy and MCP tests pass in the 369-test suite; the final Phase 1 commit contains no `issuePaths`/`issueCodes` logging in `mcp/tools.ts`.
+- Status: fixed and verified.
+
+## 2026-12-27 — Phase 1 free-form local model exhausts the six-call cap
+
+- Evidence: after the sanitizer fix, the free-form local query `"I am hungry in Bengaluru and have 600 rupees, what should I eat?"` returned `"I could not finish that in one step. Please try again."` with five `search_restaurants:200` traces from `ollama/qwen3.5:0.8b` and no `400` responses. Three adjustment warnings reported `adjustedFields:["minRating"]`.
+- Cause: the 0.8b model repeatedly issued search calls without converging on a final grounded answer; the agent correctly stopped before a seventh model call. Sanitization prevents schema-shape failures for bounded optional filters but does not make the model's semantic search behavior reliable.
+- Mitigation: exact discovery questions and supported commerce/order/cart/tracking/confirmation intents are handled deterministically through the same tool contracts; hard guardrails and the six-call cap remain enforced.
+- Status: open limitation for unspecified free-form local Ollama conversation; not a hosted-model quality result and not bypassed by weakening validation.
+
+## 2026-12-27 — Phase 2 documentation audit
+
+- Gaps found before edits: `docs/TESTING.md` and `README.md` still cited `362` tests; `.env.example` omitted `PORT`, `SQLITE_PATH`, `TWIGGY_DATA_DIR`, `TWIGGY_REQUIRE_FIXTURES`, and `TWIGGY_OFFICIAL_ZIP`; `README.md` and `docs/ARCHITECTURE.md` lacked an end-to-end diagram/state diagrams/observability table and still described the old uncommitted status; `docs/failure-log.md` had no Phase 1 failure entry.
+- Resolution: docs now report `369` tests and CI run 22 for implementation commit `3132307`, include API/MCP/environment tables, system and state diagrams, observability definitions, the real Phase 1 failure entries above, and current honest hosted/official-evaluation blockers. `.env.example` includes commented runtime/data placeholders only.
+- Verification: documentation-only pass with relative links/Mermaid fences checked; no dependencies, runtime features, credentials, or fixture data added.

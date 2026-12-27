@@ -111,6 +111,40 @@ The confirmation id is held in SQLite rather than in the model or client state. 
 
 `POST /api/orders` re-checks all of those fields in one SQLite transaction: the confirmation must belong to the user, be unused, be unexpired, match the current cart hash, and have an open restaurant, and an order over 2000 rupees must carry `acknowledgeHighValue: true`. Placement also re-checks every cart line against the user's current profile and requires acknowledgeOverBudget when the total exceeds the user's budget, both before the confirmation is consumed. Only after every check passes does it mark `used_at`, insert the order snapshot, clear the cart, and commit. A failed check rolls back, leaving the confirmation unused and the cart intact.
 
+## Order and preview state machines
+
+```mermaid
+stateDiagram-v2
+  [*] --> CartEditable
+  CartEditable --> PreviewLive: POST /api/orders/preview
+  PreviewLive --> CartEditable: cart or profile change
+  PreviewLive --> CartEditable: five-minute expiry
+  PreviewLive --> PLACED: valid confirmation, open restaurant, guardrails, acknowledgements
+  PLACED --> ACCEPTED: one minute elapsed
+  ACCEPTED --> PREPARING: two minutes elapsed
+  PREPARING --> OUT_FOR_DELIVERY: prep time elapsed
+  OUT_FOR_DELIVERY --> DELIVERED: ETA elapsed
+  PLACED --> CANCELLED: cancel_order
+  ACCEPTED --> CANCELLED: cancel_order
+  PREPARING --> CANCELLED: cancel_order
+  DELIVERED --> [*]
+  CANCELLED --> [*]
+```
+
+The order status after placement is derived from the stored placement timestamp, prep time, effective ETA, and optional cancellation timestamp in `packages/core/src/index.ts`; it is not a background worker. Cancellation is accepted only while the derived status is `PLACED`, `ACCEPTED`, or `PREPARING`. A confirmation exists only while its cart snapshot matches, it is unused and unexpired, and the current profile still passes guardrails; placement consumes it atomically.
+
+```mermaid
+stateDiagram-v2
+  [*] --> NoPreview
+  NoPreview --> PreviewLive: preview_order succeeds
+  PreviewLive --> NoPreview: cart or profile changes
+  PreviewLive --> NoPreview: expiry, non-yes, placement success or error
+  PreviewLive --> GatePassed: latest message is a plain yes and confirmation matches
+  GatePassed --> NoPreview: place_order succeeds or fails
+```
+
+The Genie preview map is an in-memory per-user gate in front of the SQLite confirmation, not a second source of order truth. See [Genie agent](#genie-agent).
+
 ## Order idempotency and live tracking
 
 `POST /api/orders` normalizes an optional idempotency key from the body (body takes precedence when present) or `idempotency-key` header, trims it, treats empty keys as absent, and rejects keys over 200 characters. Migration 5 adds partial unique indexes for `orders.confirmation_id` and `(user_id, idempotency_key)`. The route checks for an existing order under the key before the transaction and again inside `BEGIN IMMEDIATE`; a fresh placement returns `201`, an existing same-user order returns `200` with `idempotent: true`, and a UNIQUE race is resolved by reading the existing order after rollback. Confirmation usage and idempotency are independent: a used confirmation with no matching key still returns `confirmation already used`.
@@ -129,6 +163,20 @@ Group ordering is implemented in `packages/core/src/groups.ts` (pure status/memb
 - `group_order_contributions`: per-member dish attribution with an `UPDATE` trigger that rejects mutation.
 
 Every group route authenticates first, lazily expires open groups inside a transaction, and checks active membership and role permissions. Basket snapshots aggregate contributions for display while keeping per-member ownership (`canEdit` only for the viewer). Add/increase operations enforce the caller's diet/Jain/allergen profile, open restaurant, member saved budget, and group budget; reductions/removals remain allowed while a group is `OPEN` even if the restaurant has closed. Host preview computes a canonical snapshot hash over group/member profiles, basket lines, prices, budgets, and open state. Checkout compares the confirmation's revision and hash, re-evaluates the basket, requires `acknowledgeHighValue` above ₹2000, then atomically inserts the order with `group_id`, immutable contributions, clears only the group basket, marks the group `PLACED`, bumps revision, and revokes invitations. Idempotent checkout replay returns the existing group order `200` even after the group is placed; personal carts are never touched.
+
+```mermaid
+stateDiagram-v2
+  [*] --> OPEN
+  OPEN --> OPEN: basket, membership, or invitation changes bump revision
+  OPEN --> PLACED: host checkout with valid confirmation
+  OPEN --> CANCELLED: host cancels
+  OPEN --> EXPIRED: 24-hour expiry evaluated lazily
+  PLACED --> [*]
+  CANCELLED --> [*]
+  EXPIRED --> [*]
+```
+
+An `EXPIRED` group cannot be reactivated by a late request because expiry is evaluated inside each mutating transaction. A `PLACED` or `CANCELLED` group rejects basket edits; idempotent checkout replays the existing host-owned order instead of creating another one.
 
 ## MCP architecture
 
@@ -168,7 +216,7 @@ sequenceDiagram
   participant Browser as Genie browser UI
   participant Route as POST /api/genie/chat
   participant Agent as runTurn agent
-  participant LLM as Configured LLM chain<br/>(Groq/Gemini)
+  participant LLM as Configured model provider<br/>Groq/Gemini/Ollama
   participant Tool as executeTool
   participant API as Existing Fastify route
   participant DB as SQLite
@@ -214,7 +262,9 @@ Chat history, trace entries, loading/error/retry states, optional browser Speech
 
 The route also loads the user's five most recent orders through `listRecentOrders` in `apps/api/src/orderHistory.ts` and supplies current preferences plus a persistence callback to `runTurn`. When recent orders exist, up to three are added as data-only system context and the current profile is included; when there are none, no extra system context is added. Explicit preference commands are detected before the model call and persisted to `users` (`city`, `diet`, `allergens`, `budget`). The reply guard receives the recent orders' totals and line prices as additional allowed historical amounts so last-order replies are not overwritten. The deterministic handler uses the same order history for `last order`, `reorder`, and same-restaurant fallback, and mirrors the complete cart/history flows through `executeTool`. Generic cart edits remain preview-invalidating, while swap/add-more/Jain/cheaper/reorder/same-restaurant flows finish with a fresh `preview_order`. See [API.md](API.md#genie-web-agent) and [TESTING.md](TESTING.md).
 
-The MCP and Genie paths share `executeTool` in `apps/api/src/mcp/tools.ts`. It validates arguments with the existing MCP zod schemas, calls the existing Fastify routes with `app.inject`, and returns the parsed status and body. Thus the agent has no direct SQLite access and cannot bypass cart, guardrail, confirmation, or order rules. Invalid JSON or Zod failures return `invalid tool arguments` with up to five paths and messages capped at 120 characters, and log one warning with only the tool name and issue count. Tool results sent to the model are JSON strings capped safely at 4000 characters: oversized arrays or array-bearing objects keep at most ten items with `total` and `omitted`, while an oversized non-array result becomes `{"error":"tool result too large","size":...}` instead of invalid truncated JSON. Trace entries contain a tool name, status, and short summary capped at 120 characters, plus optional short error text, provider, model, and round metadata for evaluation; they never include keys or raw tool bodies.
+The MCP and Genie paths share `executeTool` in `apps/api/src/mcp/tools.ts`. It validates arguments with the existing MCP zod schemas, calls the existing Fastify routes with `app.inject`, and returns the parsed status and body. Thus the agent has no direct SQLite access and cannot bypass cart, guardrail, confirmation, or order rules. Invalid JSON or Zod failures return `invalid tool arguments` with up to five paths and messages capped at 120 characters, and log one warning with only the tool name and issue count.
+
+The direct MCP filter schemas remain strict, and the shared executor keeps its existing narrow normalization of string-encoded numbers/booleans and dropped unknown fields. Only the model-facing path in `apps/api/src/genie/agent.ts` applies extra range bounds before calling `executeTool`: `maxEta` is clamped to an integer in `1..240`, `minRating` to `0..5`, `limit` to an integer in `1..50`, a valid `priceBand` integer in `1..3` is coerced while an invalid value is dropped, and `q` is truncated to 100 characters. The adjustment warning contains only `{ tool, adjustedFields }` with the message `"adjusted model search filters"` and never logs the values. The system prompt and tool description explicitly say `maxEta` is delivery time in minutes, not a rupee budget. This protects the model loop without weakening the strict MCP filter contract or the HTTP route validation. Tool results sent to the model are JSON strings capped safely at 4000 characters: oversized arrays or array-bearing objects keep at most ten items with `total` and `omitted`, while an oversized non-array result becomes `{"error":"tool result too large","size":...}` instead of invalid truncated JSON. Trace entries contain a tool name, status, and short summary capped at 120 characters, plus optional short error text, provider, model, and round metadata for evaluation; they never include keys or raw tool bodies.
 
 Preview gating for `place_order` is separate from the SQLite confirmation. When `preview_order` succeeds, the agent stores the confirmation id and expiry in an in-memory `Map` keyed by user id. Before calling the route for `place_order`, it requires an explicit latest-message yes, a live preview for that user, and an exact confirmation id match. A failed gate returns `place_order needs a preview and an explicit yes in this turn` to the model without calling the route. Successful placement, placement errors, and gate failures clear that user's preview entry. The loop stops before a seventh model call; if the sixth response still requests tools, those tools are not executed and the reply is the fixed retry message.
 
@@ -224,9 +274,25 @@ Preview gating for `place_order` is separate from the SQLite confirmation. When 
 
 `apps/api/src/genie/providers.ts` exposes the common `LlmProvider` interface with `generateResponse`, `generateStructuredResponse`, and `healthCheck`, implemented by `OpenAiCompatibleProvider` for Groq/Gemini and `OllamaProvider` for local Ollama. Empty, whitespace-only, or null assistant content without tool calls is rejected as invalid provider output. Hosted requests omit `tools` and `tool_choice` when no tools are supplied; health checks require a non-empty model list containing the configured model. The existing callable/failover path remains in `llm.ts` for agent and eval compatibility and uses the same provider primitives. `apps/api/src/genie/ollama.ts` calls Ollama's local `/api/chat` with `stream:false`, tool definitions, and structured-format JSON schema support; `/api/tags` checks model availability. Tool-call arguments are normalized to JSON, malformed JSON and schema mismatches are rejected, model/tool failures, timeouts, unavailable Ollama, and missing models return concise errors without response bodies or secrets, and model reasoning is never returned. The agent executes only the existing allowlisted tool contracts through `executeTool`.
 
-When the provider is `ollama`, the route enables `deterministicFallback`. `apps/api/src/genie/deterministic.ts` handles recognized order, discovery, budget/ETA/cuisine/diet/allergen, cart quantity/removal, preview, explicit confirmation, tracking, and cancellation intents first for local development, using the same `executeOneToolCall`/`executeTool` path and therefore the same route guardrails and confirmation checks. Plain conversation goes to Ollama. If model handling fails before any tool trace exists, the agent can attempt the deterministic handler as a final fallback; it never duplicates commerce logic in a second database/API implementation. Fallback turns are labeled `provider: "deterministic"`, `model: "rules-v1"`, and `fallback: true` in traces/logs/responses. The old Groq/Gemini path keeps the six-round model cap and preview gate unchanged.
+When the provider is `ollama`, the route enables `deterministicFallback`. `apps/api/src/genie/deterministic.ts` handles recognized order, discovery, budget/ETA/cuisine/diet/allergen, cart quantity/removal, preview, explicit confirmation, tracking, and cancellation intents first for local development, using the same `executeOneToolCall`/`executeTool` path and therefore the same route guardrails and confirmation checks. Discovery recognition includes question forms such as `"what is the best ..."` / `"which top ..."` and recommendation wording, with stopwords that do not leak into restaurant text matching. When the city has no open restaurant of the requested cuisine, the deterministic reply first runs a grounded city search with `limit: 50` and returns `"I couldn't find an open <cuisine> restaurant in <city>. Available cuisines in <city>: ..."` using only cuisines present in the results. That exact Bengaluru Biryani path makes two successful `search_restaurants` calls and zero provider calls.
 
-`qwen3.5:0.8b` is small and was observed locally producing invalid tool arguments and repeated incomplete lookups; deterministic handling is used for supported intents rather than relaxing the preview, confirmation, dietary, allergen, budget, or high-value checks. The initial local qwen run is recorded in `docs/failure-log.md`. Hosted provider credentials and quotas were not changed or verified by this local work.
+Plain conversation goes to Ollama. If model handling fails before any tool trace exists, the agent can attempt the deterministic handler as a final fallback; it never duplicates commerce logic in a second database/API implementation. Fallback turns are labeled `provider: "deterministic"`, `model: "rules-v1"`, and `fallback: true` in traces/logs/responses. The old Groq/Gemini path keeps the six-round model cap and preview gate unchanged.
+
+`qwen3.5:0.8b` is small and was observed locally producing invalid tool arguments and repeated incomplete lookups. The original exact-query failure involved out-of-range `maxEta` arguments (`200 → 400 invalid tool arguments → 200`) and an ungrounded empty-cart reply; it is recorded with evidence in `docs/failure-log.md`. Deterministic handling plus agent-side argument bounds avoid relying on the model for supported intents rather than relaxing the preview, confirmation, dietary, allergen, budget, or high-value checks. A later free-form model-path request did not produce a `400` after sanitization but exhausted the six-call cap and returned the fixed retry reply, so free-form local turns remain a documented limitation. Hosted provider credentials and quotas were not changed or verified by this local work.
+
+## Observability and metrics
+
+| Signal | Where it appears | Contents and purpose |
+| --- | --- | --- |
+| Liveness | `GET /health` | Returns `{"ok":true}` while the process serves requests. It is not yet a dependency-aware readiness check. |
+| Completed Genie turn | One structured `genie_turn` info line per turn | `event`, `userId`, `outcome` (`ok`, `timeout`, `rate_limited`, `model_error`, `turn_busy`, `invalid`), `rounds`, `tools` as `{name,status}` pairs, `provider`, `model`, optional `fallback:true`, and `elapsedMs`. Message text, tokens, keys, raw tool arguments, and provider response bodies are excluded. |
+| Model-side search adjustment | Structured warning `"adjusted model search filters"` | `{ tool, adjustedFields }` only; field names explain which bounds fired without logging values. |
+| Tool argument rejection | Structured warning plus route/tool response | Tool name and issue count in logs; direct callers receive `invalid tool arguments` with bounded issue paths/messages. |
+| Grounding and reply guard | Structured warnings/errors | `{ mismatchCount }` for unsupported rupee amounts or ungrounded claims; mismatched replies are replaced with current grounded cart/profile data. |
+| Provider failure | Structured warning and generic route error | Safe failure reason, configured provider/model context, no keys or provider bodies; the HTTP caller gets a generic timeout/rate-limit/unavailable response. |
+| Evaluation run | `packages/evals/results/REPORT.md` and `results.json` | Task success `passed / (passed + failed)`, clarified and `infra_error` counts, V1–V6 violations, V1 safety rate, tool calls per intent/turn, mean/p95 turn latency, token usage, per-provider successful rounds/429s/errors, final infrastructure errors, and reruns. Historical numbers are one-run measurements, not guarantees. |
+
+There is no Prometheus endpoint, OpenTelemetry exporter, or hosted dashboard in this phase. Logs are structured application events and the JSON reports are the measurement source; a bearer-protected metrics endpoint is a later hardening item.
 
 ## Evals
 
@@ -246,44 +312,53 @@ flowchart LR
   Grader --> Report["REPORT.md<br/>summary + per-provider usage"]
 ```
 
-## Diagram
+## System diagram
 
 ```mermaid
-flowchart LR
-  Client["Client"]
-
-  subgraph API["Fastify API"]
-    Health["GET /health"]
-    AuthRoutes["POST /api/eval/token<br/>POST /api/auth/signup<br/>POST /api/auth/login"]
-    ProfileRoutes["GET/PUT /api/profile<br/>GET /api/me"]
-    SearchRoutes["GET /api/restaurants<br/>GET /api/restaurants/:id/menu"]
+flowchart TB
+  subgraph Clients["Clients"]
+    Browser["Browser SPA<br/>/genie and /app/*"]
+    MCPClient["MCP client"]
   end
 
-  subgraph DB["SQLite"]
-    Users[("users")]
-    Tokens[("tokens")]
-    Restaurants[("restaurants")]
-    Dishes[("dishes")]
+  subgraph API["apps/api Fastify"]
+    Middleware["Security headers, request IDs,<br/>auth, body limits, rate limits"]
+    Web["Static SPA + /health"]
+    HttpRoutes["Auth, profile, catalog, cart,<br/>orders, conversations, groups"]
+    McpRoute["Stateless /mcp"]
+    GenieRoute["Genie chat, stream, and context"]
+    Agent["runTurn agent<br/>six-call cap + preview gate"]
+    Rules["Deterministic rules-v1"]
+    Tools["executeTool<br/>strict Zod + app.inject"]
   end
 
-  Core["packages/core<br/>pure functions"]
-  Data["packages/data<br/>pure dataset loader"]
+  subgraph Packages["packages"]
+    Core["@twiggy/core<br/>pure guardrails and status helpers"]
+    Data["@twiggy/data<br/>dataset loader and validation"]
+  end
 
-  Client -->|HTTP JSON| Health
-  Client -->|HTTP JSON| AuthRoutes
-  Client -->|HTTP JSON| ProfileRoutes
-  Client -->|HTTP JSON| SearchRoutes
-  AuthRoutes --> Users
-  AuthRoutes --> Tokens
-  ProfileRoutes --> Users
-  ProfileRoutes --> Tokens
-  SearchRoutes --> Users
-  SearchRoutes --> Tokens
-  SearchRoutes --> Restaurants
-  SearchRoutes --> Dishes
-  SearchRoutes --> Core
-  Data -->|seed at boot| Restaurants
-  Data -->|seed at boot| Dishes
+  DB[("SQLite<br/>users, tokens, catalog, carts,<br/>orders, confirmations,<br/>conversations, groups")]
+  Providers["Configured provider chain<br/>Groq / Gemini / Ollama"]
+
+  Browser --> Web
+  Browser --> HttpRoutes
+  Browser --> GenieRoute
+  MCPClient --> McpRoute
+  Web --> DB
+  HttpRoutes --> DB
+  HttpRoutes --> Core
+  GenieRoute --> DB
+  GenieRoute --> Agent
+  GenieRoute --> Rules
+  Agent --> Providers
+  Agent --> Tools
+  Rules --> Tools
+  McpRoute --> Tools
+  Tools --> HttpRoutes
+  Data -->|seed at boot| DB
+  Middleware -.-> HttpRoutes
+  Middleware -.-> McpRoute
+  Middleware -.-> GenieRoute
 ```
 
 ## Known risks
