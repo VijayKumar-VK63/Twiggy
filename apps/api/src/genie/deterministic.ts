@@ -1,7 +1,24 @@
-import { checkDishForProfile, type GuardDish, type Profile } from "@twiggy/core";
+import {
+  checkDishForProfile,
+  localMinuteOfDay,
+  type GuardDish,
+  type Profile,
+} from "@twiggy/core";
 import type { ToolExecution } from "../mcp/tools.js";
-import type { RecentOrder } from "../orderHistory.js";
+import {
+  deriveUsualDishes,
+  type RecentOrder,
+  type UsualDish,
+} from "../orderHistory.js";
 import type { GenieToolName } from "./toolSchemas.js";
+import { canonicalizeGenieMessage } from "./language.js";
+import {
+  MEAL_LABELS,
+  mealPeriodAt,
+  mealPreferenceScore,
+  requestedMealPeriod,
+  type MealPeriod,
+} from "./context.js";
 
 export type DeterministicProfile = {
   city: string;
@@ -12,6 +29,7 @@ export type DeterministicProfile = {
 
 export type DeterministicContext = DeterministicProfile & {
   recentOrders?: RecentOrder[];
+  now?: Date;
   savePreferences?: (
     updates: Partial<DeterministicProfile>,
   ) => DeterministicProfile;
@@ -71,6 +89,8 @@ type RestaurantView = {
 
 const EXPLICIT_YES =
   /^\s*(yes|y|yep|confirm|place it|place the order|go ahead)(\s+please)?\s*[.!]?\s*$/i;
+const NEGATED_MUTATION_REQUEST =
+  /\b(?:add|order|remove|delete|clear|preview|place|cancel|increase|reduce|set|swap|replace|update|change)\b[^.!?\n]{0,40}\b(?:not|no)\b|\b(?:do not|don't|never)\b[^.!?\n]{0,20}\b(?:add|order|remove|delete|clear|preview|place|cancel|increase|reduce|set|swap|replace|update|change)\b/i;
 const CITIES = ["Bengaluru", "Chennai", "Delhi", "Hyderabad", "Mumbai", "Pune"];
 const CUISINES: Record<string, string> = {
   biryani: "Biryani",
@@ -137,6 +157,16 @@ const ORDER_STOPWORDS = new Set([
   "whatever",
   "recommend",
   "recommends",
+  "suggest",
+  "suggests",
+  "suggestion",
+  "suggestions",
+  "okay",
+  "good",
+  "nice",
+  "today",
+  "now",
+  "time",
   "want",
   "would",
   "like",
@@ -493,12 +523,16 @@ function detectAllergenKeys(message: string): string[] {
 }
 
 export function detectPreferenceUpdate(
-  message: string,
+  rawMessage: string,
   context: DeterministicProfile,
 ): { updates: Partial<DeterministicProfile>; confirmation: string } | null {
+  const message = canonicalizeGenieMessage(rawMessage).text;
   const explicit =
     /\b(?:remember|save|note|from\s+now\s+on|going\s+forward)\b/i.test(message) ||
     /\b(?:update|change|set)\s+my\s+(?:profile|diet|allergens?|allerg(?:y|ies)|budget|city)\b/i.test(
+      message,
+    ) ||
+    /\bmy\s+(?:diet|allergens?|allerg(?:y|ies)|budget|city)\b[^.!?]{0,40}\b(?:set|update|change|make)\b/i.test(
       message,
     ) ||
     /\b(?:forget|remove|delete|clear)\s+my\b[^.!?]{0,40}\b(?:allergens?|allerg(?:y|ies)|profile)\b/i.test(
@@ -619,6 +653,7 @@ function sortCandidates(
   dishes: { dish: DishView; restaurant: RestaurantView }[],
   tokens: string[],
   spice: "spicy" | "mild" | null,
+  mealPeriod: MealPeriod | null = null,
 ): { dish: DishView; restaurant: RestaurantView }[] {
   return [...dishes].sort((a, b) => {
     const score = (entry: { dish: DishView }) => {
@@ -629,6 +664,9 @@ function sortCandidates(
       }
       if (spice === "spicy") value += entry.dish.spiceLevel * 2;
       if (spice === "mild") value += (5 - entry.dish.spiceLevel) * 2;
+      if (mealPeriod) {
+        value += mealPreferenceScore(entry.dish.name, mealPeriod) * 2;
+      }
       return value + entry.dish.rating;
     };
     const diff = score(b) - score(a);
@@ -687,6 +725,7 @@ function formatRestaurantResults(restaurants: RestaurantView[]): string {
 
 function formatDishResults(
   dishes: { dish: DishView; restaurant: RestaurantView }[],
+  mealNote?: string,
 ): string {
   if (dishes.length === 0) {
     return "I couldn't find a dish that fits your profile, budget, and request.";
@@ -695,7 +734,141 @@ function formatDishResults(
   for (const { dish, restaurant } of dishes.slice(0, 5)) {
     lines.push(`- ${dish.name} at ${restaurant.name}`);
   }
+  if (mealNote) lines.push(mealNote);
   return lines.join("\n");
+}
+
+function mealContextFor(
+  message: string,
+  tokens: string[],
+  context: DeterministicContext,
+): { period: MealPeriod | null; note?: string } {
+  const explicit = requestedMealPeriod(message);
+  if (explicit) {
+    return {
+      period: explicit,
+      note: `Showing ${MEAL_LABELS[explicit]} suggestions.`,
+    };
+  }
+  if (tokens.length > 0) return { period: null };
+  const period = mealPeriodAt(
+    localMinuteOfDay(context.now ?? new Date(), "Asia/Kolkata"),
+  );
+  return {
+    period,
+    note: `It is ${MEAL_LABELS[period]} time, so these are prioritized for ${MEAL_LABELS[period]}.`,
+  };
+}
+
+function formatUsualList(usual: UsualDish[]): string {
+  const lines = ["Your usual dishes:"];
+  for (const dish of usual.slice(0, 6)) {
+    const where = dish.restaurantName ? ` from ${dish.restaurantName}` : "";
+    lines.push(`- ${dish.name}${where} (ordered ${dish.orderCount} times)`);
+  }
+  return lines.join("\n");
+}
+
+type EligibleUsual = {
+  usual: UsualDish;
+  dishId: string;
+  name: string;
+  restaurant: MenuRestaurant;
+};
+
+async function eligibleUsualDishes(
+  execute: DeterministicToolExecutor,
+  context: DeterministicContext,
+  usual: UsualDish[],
+): Promise<EligibleUsual[]> {
+  const menus = new Map<string, Awaited<ReturnType<typeof loadMenu>>>();
+  const eligible: EligibleUsual[] = [];
+  for (const candidate of usual.slice(0, 6)) {
+    let menu = menus.get(candidate.restaurantId);
+    if (!menu) {
+      menu = await loadMenu(execute, candidate.restaurantId);
+      menus.set(candidate.restaurantId, menu);
+    }
+    if (!menu.restaurant || !menu.restaurant.isOpen) continue;
+    const dish = menu.dishes.find((entry) => entry.id === candidate.dishId);
+    if (!dish) continue;
+    if (dish.price > context.budget) continue;
+    if (!profileAllows(context, dish, context.diet === "jain")) continue;
+    eligible.push({
+      usual: candidate,
+      dishId: dish.id,
+      name: dish.name,
+      restaurant: menu.restaurant,
+    });
+    if (eligible.length >= 3) break;
+  }
+  return eligible;
+}
+
+async function handleUsualList(
+  execute: DeterministicToolExecutor,
+  context: DeterministicContext,
+): Promise<DeterministicResult> {
+  const usual = deriveUsualDishes(context.recentOrders ?? []);
+  if (usual.length === 0) {
+    return {
+      reply:
+        "I need at least two orders with the same dish before I can call it your usual.",
+    };
+  }
+  const eligible = await eligibleUsualDishes(execute, context, usual);
+  if (eligible.length === 0) {
+    return {
+      reply:
+        "I don't see a usual dish that is currently available and fits your current profile and budget. Update your profile or tell me what you'd like instead.",
+    };
+  }
+  return {
+    reply: formatUsualList(eligible.slice(0, 3).map((entry) => entry.usual)),
+  };
+}
+
+async function handleOrderUsual(
+  execute: DeterministicToolExecutor,
+  context: DeterministicContext,
+): Promise<DeterministicResult> {
+  const usual = deriveUsualDishes(context.recentOrders ?? []);
+  if (usual.length === 0) {
+    return {
+      reply:
+        "I need at least two orders with the same dish before I can reorder your usual.",
+    };
+  }
+  const eligible = await eligibleUsualDishes(execute, context, usual);
+  if (eligible.length === 0) {
+    return {
+      reply:
+        "I couldn't find one of your usual dishes that is currently available and fits your profile and budget.",
+    };
+  }
+  const choice = eligible[0];
+  const quantity = Math.min(Math.max(choice.usual.lastQuantity, 1), 10);
+  const cleared = await execute("clear_cart", {});
+  if (cleared.status !== 200) {
+    return {
+      reply: `I couldn't prepare your cart: ${errorText(cleared.body) ?? "clear failed"}.`,
+    };
+  }
+  const added = await execute("add_to_cart", {
+    dishId: choice.dishId,
+    quantity,
+  });
+  if (added.status !== 200) {
+    await execute("clear_cart", {});
+    return {
+      reply:
+        `I couldn't add your usual ${choice.name}: ` +
+        `${errorText(added.body) ?? "add failed"}.`,
+    };
+  }
+  return previewAndFormat(execute, {
+    prefix: `Building a preview with your usual ${choice.name} from ${choice.restaurant.name}.`,
+  });
 }
 
 async function runSearch(
@@ -1825,6 +1998,7 @@ async function handleOrderFlow(
   const jainOnly = jainRequested(message);
   const vegOnly = vegRequested(message);
   const spice = spicePreference(message);
+  const meal = mealContextFor(message, tokens, context);
   const searchArgs: Record<string, unknown> = {};
   if (cuisine) searchArgs.cuisine = cuisine;
   if (maxEta) searchArgs.maxEta = maxEta;
@@ -1863,6 +2037,7 @@ async function handleOrderFlow(
         .map((dish) => ({ dish, restaurant })),
       tokens,
       spice,
+      meal.period,
     );
     if (tokens.length > 0 && candidates.length === 0) continue;
     for (const candidate of candidates.slice(0, 5)) {
@@ -1894,7 +2069,7 @@ async function handleOrderFlow(
                 etaMinutes: candidate.restaurant.etaMinutes,
                 isOpen: candidate.restaurant.isOpen,
               },
-              `Added ${candidate.dish.name} from ${candidate.restaurant.name}.`,
+              `Added ${candidate.dish.name} from ${candidate.restaurant.name}.${meal.note ? ` ${meal.note}` : ""}`,
             ),
           };
         }
@@ -1963,6 +2138,7 @@ async function handleDiscovery(
   const spice = spicePreference(message);
   const jainOnly = jainRequested(message);
   const vegOnly = vegRequested(message);
+  const meal = mealContextFor(message, tokens, context);
   const search = await runSearch(execute, message, context, cuisine ? { cuisine } : {});
   if (search.error) {
     return { reply: `I couldn't search restaurants right now: ${search.error}.` };
@@ -1979,7 +2155,12 @@ async function handleDiscovery(
     }
     if (found.length >= 5) break;
   }
-  return { reply: formatDishResults(sortCandidates(found, tokens, spice)) };
+  return {
+    reply: formatDishResults(
+      sortCandidates(found, tokens, spice, meal.period),
+      meal.note,
+    ),
+  };
 }
 
 function extractOrderId(message: string, history: Array<{ role: string; content: string }>): string | null {
@@ -2005,11 +2186,12 @@ export async function runDeterministicTurn(options: {
   preview: DeterministicPreview | null;
   execute: DeterministicToolExecutor;
 }): Promise<DeterministicResult | null> {
-  const { message, history, context, preview, execute } = options;
+  const { message: rawMessage, history, context, preview, execute } = options;
+  const message = canonicalizeGenieMessage(rawMessage).text;
   const trimmed = message.trim();
   const lower = trimmed.toLowerCase();
 
-  if (EXPLICIT_YES.test(message)) {
+  if (EXPLICIT_YES.test(trimmed)) {
     if (!preview) {
       return {
         reply:
@@ -2077,6 +2259,12 @@ export async function runDeterministicTurn(options: {
         "I can't place the order without an unambiguous yes. The preview is still waiting; reply yes to confirm or tell me what to change.",
     };
   }
+  if (NEGATED_MUTATION_REQUEST.test(trimmed)) {
+    return {
+      reply:
+        "Okay, I won't make that change. Tell me what you'd like to do instead.",
+    };
+  }
 
   if (/\bcancel\b.*\border\b/i.test(lower) || /\border\b.*\bcancel\b/i.test(lower)) {
     const orderId = extractOrderId(message, history);
@@ -2109,6 +2297,18 @@ export async function runDeterministicTurn(options: {
     };
   }
 
+  const usualIntent = /\b(?:my\s+)?usual\b/i.test(lower);
+  if (usualIntent) {
+    const usualQuestion =
+      /^\s*(?:what|which|show|list|see|tell|suggest|recommend)\b/i.test(trimmed) ||
+      /\bwhat(?:'s| is)\b/i.test(lower);
+    const usualOrderIntent =
+      !usualQuestion &&
+      /\b(?:order|reorder|add|get|build|again|want|crave|eat)\b/i.test(lower);
+    return usualOrderIntent
+      ? await handleOrderUsual(execute, context)
+      : await handleUsualList(execute, context);
+  }
   const reorderIntent =
     /\bre-?order\b/i.test(lower) ||
     /\b(?:usual|same)\b.*\b(?:again|as\s+last|last\s+time)\b/i.test(lower) ||

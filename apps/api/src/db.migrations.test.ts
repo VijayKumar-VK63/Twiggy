@@ -20,6 +20,7 @@ describe("database migrations", () => {
         name: string;
       }>;
       expect(columns.some((column) => column.name === "expires_at")).toBe(true);
+      expect(rows.some((row) => row.name === "group ordering")).toBe(true);
 
       const indexes = db.prepare("PRAGMA index_list(tokens)").all() as Array<{
         name: string;
@@ -27,6 +28,41 @@ describe("database migrations", () => {
       expect(indexes.some((index) => index.name === "idx_tokens_user_id")).toBe(
         true,
       );
+
+      const orderColumns = db
+        .prepare("PRAGMA table_info(orders)")
+        .all() as Array<{ name: string }>;
+      expect(
+        ["confirmation_id", "idempotency_key", "group_id"].every((name) =>
+          orderColumns.some((column) => column.name === name),
+        ),
+      ).toBe(true);
+      const orderIndexes = db
+        .prepare("PRAGMA index_list(orders)")
+        .all() as Array<{ name: string }>;
+      expect(
+        [
+          "idx_orders_confirmation_id",
+          "idx_orders_user_idempotency",
+          "idx_orders_group_id",
+        ].every((name) => orderIndexes.some((index) => index.name === name)),
+      ).toBe(true);
+
+      const tables = db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
+        )
+        .all() as Array<{ name: string }>;
+      for (const table of [
+        "groups",
+        "group_members",
+        "group_invitations",
+        "group_cart_items",
+        "group_confirmations",
+        "group_order_contributions",
+      ]) {
+        expect(tables.some((row) => row.name === table)).toBe(true);
+      }
     } finally {
       db.close();
     }

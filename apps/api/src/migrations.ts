@@ -135,6 +135,126 @@ export const MIGRATIONS: Migration[] = [
         ON genie_messages(conversation_id, created_at, id);
     `,
   },
+  {
+    version: 5,
+    name: "order idempotency and confirmation linkage",
+    sql: `
+      ALTER TABLE orders ADD COLUMN confirmation_id TEXT;
+      ALTER TABLE orders ADD COLUMN idempotency_key TEXT;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_confirmation_id
+        ON orders(confirmation_id) WHERE confirmation_id IS NOT NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_user_idempotency
+        ON orders(user_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+    `,
+  },
+  {
+    version: 6,
+    name: "group ordering",
+    sql: `
+      ALTER TABLE orders ADD COLUMN group_id TEXT;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_group_id
+        ON orders(group_id) WHERE group_id IS NOT NULL;
+
+      CREATE TABLE groups (
+        id TEXT PRIMARY KEY,
+        host_id TEXT NOT NULL REFERENCES users(id),
+        restaurant_id TEXT NOT NULL REFERENCES restaurants(id),
+        name TEXT,
+        status TEXT NOT NULL CHECK (status IN ('OPEN', 'PLACED', 'CANCELLED', 'EXPIRED')),
+        revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+        budget INTEGER CHECK (budget IS NULL OR budget >= 0),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        CHECK (expires_at > created_at)
+      );
+      CREATE INDEX idx_groups_host_status
+        ON groups(host_id, status, expires_at);
+      CREATE INDEX idx_groups_open_expiry
+        ON groups(status, expires_at);
+
+      CREATE TABLE group_members (
+        group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        role TEXT NOT NULL CHECK (role IN ('HOST', 'PARTICIPANT')),
+        status TEXT NOT NULL CHECK (status IN ('ACTIVE', 'LEFT', 'REMOVED')),
+        joined_at TEXT NOT NULL,
+        left_at TEXT,
+        PRIMARY KEY (group_id, user_id),
+        CHECK (role <> 'HOST' OR status = 'ACTIVE'),
+        CHECK (
+          (status = 'ACTIVE' AND left_at IS NULL) OR
+          (status <> 'ACTIVE' AND left_at IS NOT NULL)
+        )
+      );
+      CREATE UNIQUE INDEX idx_group_members_one_host
+        ON group_members(group_id) WHERE role = 'HOST';
+      CREATE INDEX idx_group_members_user_status
+        ON group_members(user_id, status);
+
+      CREATE TABLE group_invitations (
+        id TEXT PRIMARY KEY,
+        group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+        token_digest TEXT NOT NULL UNIQUE CHECK (length(token_digest) = 64),
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        revoked_at TEXT,
+        CHECK (expires_at > created_at)
+      );
+      CREATE INDEX idx_group_invitations_group_active
+        ON group_invitations(group_id, revoked_at, expires_at);
+
+      CREATE TABLE group_cart_items (
+        group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        dish_id TEXT NOT NULL REFERENCES dishes(id),
+        quantity INTEGER NOT NULL CHECK (quantity >= 1 AND quantity <= 10),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (group_id, user_id, dish_id),
+        FOREIGN KEY (group_id, user_id)
+          REFERENCES group_members(group_id, user_id) ON DELETE CASCADE
+      );
+      CREATE INDEX idx_group_cart_items_group
+        ON group_cart_items(group_id, user_id);
+
+      CREATE TABLE group_confirmations (
+        id TEXT PRIMARY KEY,
+        group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+        host_id TEXT NOT NULL REFERENCES users(id),
+        group_revision INTEGER NOT NULL,
+        snapshot_hash TEXT NOT NULL,
+        total INTEGER NOT NULL CHECK (total >= 0),
+        requires_high_value_ack INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        used_at TEXT,
+        order_id TEXT REFERENCES orders(id),
+        CHECK (expires_at > created_at)
+      );
+      CREATE UNIQUE INDEX idx_group_confirmations_order
+        ON group_confirmations(order_id) WHERE order_id IS NOT NULL;
+      CREATE INDEX idx_group_confirmations_group
+        ON group_confirmations(group_id, host_id, expires_at);
+
+      CREATE TABLE group_order_contributions (
+        order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        display_name TEXT NOT NULL,
+        dish_id TEXT NOT NULL,
+        dish_name TEXT NOT NULL,
+        quantity INTEGER NOT NULL CHECK (quantity >= 1),
+        unit_price INTEGER NOT NULL CHECK (unit_price >= 0),
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (order_id, user_id, dish_id)
+      );
+      CREATE TRIGGER trg_group_order_contributions_immutable
+      BEFORE UPDATE ON group_order_contributions
+      BEGIN
+        SELECT RAISE(ABORT, 'group order contributions are immutable');
+      END;
+    `,
+  },
 ];
 
 export function runMigrations(db: Db, migrations: Migration[] = MIGRATIONS): number[] {

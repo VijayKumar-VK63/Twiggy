@@ -21,6 +21,7 @@ import {
   GROQ_CHAT_COMPLETIONS_URL,
 } from "./genie/llm.js";
 import { createLlmProvider, OllamaProvider } from "./genie/providers.js";
+import { NO_GROUNDED_RESULTS_REPLY } from "./genie/replyGuard.js";
 import { resetPreviewMemory } from "./genie/previewMemory.js";
 
 const FIXED_NOW = new Date("2026-12-25T07:27:00.000Z");
@@ -1214,6 +1215,78 @@ function hostedSuccess(content: string) {
 }
 
 describe("Hosted Gemini and Groq provider readiness", () => {
+  it("replaces a fabricated restaurant/dish claim when the model used no successful read tools", async () => {
+    const fetch = hostedFetch(() =>
+      hostedSuccess("Biryani at Clean Kitchen is available and highly rated."),
+    );
+    const { app: localApp, token } = await makeLocalApp(
+      {
+        LLM_PROVIDER: "groq",
+        GROQ_API_KEY: "dummy-groq-key",
+        GROQ_MODEL: "groq-test-model",
+      },
+      fetch.fetchImpl,
+    );
+
+    const response = await chat(localApp, token, "What is the best biryani?");
+    expect(response.statusCode).toBe(200);
+    expect((response.json() as { reply: string }).reply).toBe(
+      NO_GROUNDED_RESULTS_REPLY,
+    );
+    expect((response.json() as { toolCalls: unknown[] }).toolCalls).toEqual([]);
+    expect(fetch.calls).toHaveLength(1);
+  });
+
+  it("rejects known dish names absent from successful same-turn tool results", async () => {
+    let round = 0;
+    const fetch = hostedFetch(() => {
+      round += 1;
+      if (round === 1) {
+        return {
+          status: 200,
+          body: {
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: "search-1",
+                      type: "function",
+                      function: {
+                        name: "search_restaurants",
+                        arguments: JSON.stringify({ city: "Pune", cuisine: "Biryani" }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        };
+      }
+      return hostedSuccess("Paneer Bowl at Clean Kitchen is a great match.");
+    });
+    const { app: localApp, token } = await makeLocalApp(
+      {
+        LLM_PROVIDER: "groq",
+        GROQ_API_KEY: "dummy-groq-key",
+        GROQ_MODEL: "groq-test-model",
+      },
+      fetch.fetchImpl,
+    );
+
+    const response = await chat(localApp, token, "Find biryani in Pune");
+    expect(response.statusCode).toBe(200);
+    expect((response.json() as { toolCalls: Array<{ name: string; status: number }> }).toolCalls)
+      .toEqual([expect.objectContaining({ name: "search_restaurants", status: 200 })]);
+    expect((response.json() as { reply: string }).reply).toBe(
+      NO_GROUNDED_RESULTS_REPLY,
+    );
+    expect(fetch.calls).toHaveLength(2);
+  });
+
   it("selects explicitly configured Gemini/Groq and keeps keyless local Ollama config", () => {
     const multi = readGenieConfig({
       LLM_PROVIDERS: "gemini,groq",

@@ -45,6 +45,34 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db): void {
     };
     reply.raw.on("close", close);
 
+    const raw = reply.raw;
+    const originalWriteHead = raw.writeHead.bind(raw);
+    raw.writeHead = ((
+      statusCode: number,
+      statusMessageOrHeaders?:
+        | string
+        | Record<string, string | number | string[]>,
+      maybeHeaders?: Record<string, string | number | string[]>,
+    ) => {
+      const withCacheHeaders = (
+        headers: Record<string, string | number | string[]> | undefined,
+      ) => ({
+        ...headers,
+        "cache-control": "no-store, no-transform",
+      });
+      if (typeof statusMessageOrHeaders === "string") {
+        return originalWriteHead(
+          statusCode,
+          statusMessageOrHeaders,
+          withCacheHeaders(maybeHeaders),
+        );
+      }
+      return originalWriteHead(
+        statusCode,
+        withCacheHeaders(statusMessageOrHeaders),
+      );
+    }) as typeof raw.writeHead;
+
     reply.hijack();
     try {
       await server.connect(transport);
@@ -61,7 +89,7 @@ export function registerMcpRoutes(app: FastifyInstance, db: Db): void {
     }
   }
 
-  const routeOptions = { onRequest: requireAuth };
+  const routeOptions = { onRequest: requireAuth, bodyLimit: 16 * 1024 };
 
   app.post(MCP_PATH, routeOptions, handleMcpRequest);
   app.get(MCP_PATH, routeOptions, handleMcpRequest);

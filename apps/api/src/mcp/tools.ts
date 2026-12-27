@@ -69,6 +69,7 @@ const placeOrderInput = z
     confirmationId: z.string().min(1).max(64),
     acknowledgeHighValue: z.boolean().optional(),
     acknowledgeOverBudget: z.boolean().optional(),
+    idempotencyKey: z.string().max(200).optional(),
   })
   .strict();
 
@@ -214,6 +215,118 @@ type InvalidToolIssue = {
   message: string;
 };
 
+type ArgumentNormalization = {
+  args: unknown;
+  coercedFields: string[];
+  droppedFields: string[];
+};
+
+const ARGUMENT_FIELDS: Record<ToolName, readonly string[]> = {
+  search_restaurants: [
+    "q", "cuisine", "city", "priceBand", "minRating", "maxEta", "openOnly", "limit",
+  ],
+  get_menu: ["restaurantId"],
+  add_to_cart: ["dishId", "quantity"],
+  view_cart: [],
+  preview_order: [],
+  place_order: [
+    "confirmationId",
+    "acknowledgeHighValue",
+    "acknowledgeOverBudget",
+    "idempotencyKey",
+  ],
+  track_order: ["orderId"],
+  cancel_order: ["orderId"],
+  update_cart_item: ["dishId", "quantity"],
+  clear_cart: [],
+};
+
+const NUMERIC_ARGUMENT_FIELDS: Partial<Record<ToolName, readonly string[]>> = {
+  search_restaurants: ["priceBand", "minRating", "maxEta", "limit"],
+  add_to_cart: ["quantity"],
+  update_cart_item: ["quantity"],
+};
+
+const BOOLEAN_ARGUMENT_FIELDS: Partial<Record<ToolName, readonly string[]>> = {
+  search_restaurants: ["openOnly"],
+  place_order: ["acknowledgeHighValue", "acknowledgeOverBudget"],
+};
+
+function coerceNumericString(value: unknown): number | undefined {
+  if (typeof value !== "string") return undefined;
+  const normalized = value.trim();
+  if (!/^-?(?:\d+(?:\.\d*)?|\.\d+)$/.test(normalized)) return undefined;
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+export function normalizeToolArguments(
+  name: ToolName,
+  args: unknown,
+): ArgumentNormalization {
+  if (!isRecord(args)) {
+    return { args, coercedFields: [], droppedFields: [] };
+  }
+  const accepted = new Set(ARGUMENT_FIELDS[name]);
+  const output: Record<string, unknown> = {};
+  const coercedFields: string[] = [];
+  const droppedFields: string[] = [];
+  const numeric = new Set(NUMERIC_ARGUMENT_FIELDS[name] ?? []);
+  const boolean = new Set(BOOLEAN_ARGUMENT_FIELDS[name] ?? []);
+
+  for (const [key, value] of Object.entries(args)) {
+    if (!accepted.has(key)) {
+      droppedFields.push(key);
+      continue;
+    }
+    if (numeric.has(key)) {
+      const converted = coerceNumericString(value);
+      if (converted !== undefined && converted !== value) {
+        output[key] = converted;
+        coercedFields.push(key);
+        continue;
+      }
+    }
+    if (boolean.has(key) && typeof value === "string") {
+      const normalized = value.trim().toLowerCase();
+      if (normalized === "true" || normalized === "false") {
+        output[key] = normalized === "true";
+        coercedFields.push(key);
+        continue;
+      }
+    }
+    output[key] = value;
+  }
+  return { args: output, coercedFields, droppedFields };
+}
+
+export function normalizeAndValidateToolArguments(
+  name: ToolName,
+  args: unknown,
+): { args: unknown; error: z.ZodError | null; coercedFields: string[]; droppedFields: string[] } {
+  const normalized = normalizeToolArguments(name, args);
+  const parsed = (() => {
+    switch (name) {
+      case "search_restaurants": return searchInput.safeParse(normalized.args);
+      case "get_menu": return menuInput.safeParse(normalized.args);
+      case "add_to_cart": return addToCartInput.safeParse(normalized.args);
+      case "view_cart": return emptyInput.safeParse(normalized.args);
+      case "preview_order": return emptyInput.safeParse(normalized.args);
+      case "place_order": return placeOrderInput.safeParse(normalized.args);
+      case "track_order": return orderIdInput.safeParse(normalized.args);
+      case "cancel_order": return orderIdInput.safeParse(normalized.args);
+      case "update_cart_item": return updateCartItemInput.safeParse(normalized.args);
+      case "clear_cart": return clearCartInput.safeParse(normalized.args);
+    }
+  })();
+  return {
+    args: parsed.success ? parsed.data : normalized.args,
+    error: parsed.success ? null : parsed.error,
+    coercedFields: normalized.coercedFields,
+    droppedFields: normalized.droppedFields,
+  };
+}
+
 function invalidToolIssues(error: z.ZodError): InvalidToolIssue[] {
   return error.issues.slice(0, 5).map((issue) => ({
     path:
@@ -258,6 +371,27 @@ export async function executeTool(
   const authorization = token.startsWith("Bearer ")
     ? token
     : `Bearer ${token}`;
+
+  const normalized = normalizeAndValidateToolArguments(name, args);
+  if (normalized.coercedFields.length > 0 || normalized.droppedFields.length > 0) {
+    app.log.warn(
+      {
+        tool: name,
+        coercedFields: normalized.coercedFields,
+        droppedFields: normalized.droppedFields,
+      },
+      "normalized tool arguments",
+    );
+  }
+  if (normalized.error) {
+    const issues = invalidToolIssues(normalized.error);
+    app.log.warn(
+      { tool: name, issueCount: issues.length },
+      "invalid tool arguments",
+    );
+    return { status: 400, body: { error: "invalid tool arguments", issues } };
+  }
+  args = normalized.args;
 
   try {
     switch (name) {
@@ -354,6 +488,9 @@ export async function executeTool(
         }
         if (input.acknowledgeOverBudget !== undefined) {
           payload.acknowledgeOverBudget = input.acknowledgeOverBudget;
+        }
+        if (input.idempotencyKey !== undefined) {
+          payload.idempotencyKey = input.idempotencyKey;
         }
         return callRoute(app, {
           method: "POST",
@@ -507,7 +644,7 @@ export function registerMcpTools(
     "place_order",
     {
       description:
-        "Place an order using a confirmation id from preview_order, with required acknowledgements when needed.",
+        "Place an order using a confirmation id from preview_order, with required acknowledgements when needed. Pass an idempotencyKey to make retries return the same order.",
       inputSchema: placeOrderInput,
       outputSchema: placeOutput,
     },

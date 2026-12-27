@@ -98,6 +98,10 @@ const ORDER_STATUS_LABELS = {
   CANCELLED: "Cancelled",
 };
 
+function isTerminalOrderStatus(status) {
+  return status === "DELIVERED" || status === "CANCELLED";
+}
+
 const elements = {
   authStatus: document.getElementById("auth-status"),
   startDemo: document.getElementById("start-demo"),
@@ -121,6 +125,7 @@ const elements = {
   profileAllergens: document.getElementById("profile-allergens"),
   disconnectButton: document.getElementById("disconnect-button"),
   chatStatus: document.getElementById("chat-status"),
+  genieContext: document.getElementById("genie-context"),
   messages: document.getElementById("messages"),
   tracePanel: document.getElementById("trace-panel"),
   traceList: document.getElementById("trace-list"),
@@ -266,6 +271,9 @@ let profileSaving = false;
 let trackBusy = false;
 let trackedOrderId = "";
 let trackTimer = null;
+let trackStreamController = null;
+let trackStreamToken = 0;
+let trackStreamActive = false;
 let lastChatMessage = "";
 let voiceRecognition = null;
 let voiceListening = false;
@@ -566,6 +574,42 @@ function renderStoredMessages(messages) {
   }
 }
 
+function speechSupported() {
+  return (
+    typeof window !== "undefined" &&
+    Boolean(window.speechSynthesis) &&
+    typeof window.SpeechSynthesisUtterance === "function"
+  );
+}
+
+function speakMessage(text) {
+  if (!speechSupported()) {
+    return;
+  }
+  const utterance = new window.SpeechSynthesisUtterance(text);
+  utterance.lang = /[\u0900-\u097f]/.test(text) ? "hi-IN" : "en-IN";
+  utterance.rate = 1;
+  try {
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utterance);
+  } catch {
+    return;
+  }
+}
+
+function appendSpeakControl(container, text) {
+  if (!container || !speechSupported()) {
+    return;
+  }
+  const speak = document.createElement("button");
+  speak.type = "button";
+  speak.className = "message-speak";
+  speak.textContent = "Read aloud";
+  speak.setAttribute("aria-label", "Read this reply aloud");
+  on(speak, "click", () => speakMessage(text));
+  container.append(speak);
+}
+
 function appendMessage(role, text) {
   const article = document.createElement("article");
   article.className = `message message-${role}`;
@@ -583,10 +627,38 @@ function appendMessage(role, text) {
     paragraph.className = "message-text";
     paragraph.textContent = text;
     article.append(label, paragraph);
+    if (role === "assistant") {
+      appendSpeakControl(article, text);
+    }
   }
 
   elements.messages.append(article);
   elements.messages.scrollTop = elements.messages.scrollHeight;
+}
+
+async function loadGenieContext(token) {
+  if (!elements.genieContext) {
+    return;
+  }
+  try {
+    const response = await fetch("/api/genie/context", {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    if (!response.ok) {
+      return;
+    }
+    const data = await readJson(response);
+    if (!data || typeof data !== "object" || currentToken !== token) {
+      return;
+    }
+    const greeting = typeof data.greeting === "string" ? data.greeting : "";
+    const prompt = typeof data.prompt === "string" ? data.prompt : "";
+    if (greeting && prompt) {
+      elements.genieContext.textContent = `${greeting}. ${prompt}`;
+    }
+  } catch {
+    return;
+  }
 }
 
 function navigationPath(view) {
@@ -1358,11 +1430,25 @@ function showSessionEnded() {
   clearSession(SESSION_ENDED_MESSAGE);
 }
 
+function stopTrackStream() {
+  trackStreamToken += 1;
+  if (trackStreamController) {
+    try {
+      trackStreamController.abort();
+    } catch {
+      // Stream cancellation is best effort.
+    }
+    trackStreamController = null;
+  }
+  trackStreamActive = false;
+}
+
 function stopTrackPolling() {
   if (trackTimer !== null) {
     clearTimeout(trackTimer);
     trackTimer = null;
   }
+  stopTrackStream();
 }
 
 function closeCartDrawer() {
@@ -1427,6 +1513,13 @@ function clearSession(message) {
   }
   stopTrackPolling();
   stopVoiceInput();
+  if (speechSupported()) {
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      // Speech cancellation is best effort.
+    }
+  }
   sessionStorage.removeItem(TOKEN_KEY);
   sessionStorage.removeItem(ORDER_KEY);
   currentToken = "";
@@ -1457,6 +1550,9 @@ function clearSession(message) {
   renderTrace([]);
   setCartStatus("");
   setChatStatus("Start demo or connect a token to chat.");
+  if (elements.genieContext) {
+    elements.genieContext.textContent = "";
+  }
   setAuthStatus(message || "Start a demo or connect with your token.");
 
   if (hasFullUi) {
@@ -2385,11 +2481,15 @@ function stopTrackPollingIfLeaving(view) {
 }
 
 function scheduleTrackPoll() {
-  stopTrackPolling();
+  if (trackTimer !== null) {
+    clearTimeout(trackTimer);
+    trackTimer = null;
+  }
   if (
     !hasFullUi ||
     !connected ||
     !trackedOrderId ||
+    trackStreamActive ||
     document.body.dataset.view !== "track"
   ) {
     return;
@@ -2481,12 +2581,139 @@ function renderTrackedOrder(order) {
       : "—",
   );
   const restaurantName =
-    typeof order.restaurantId === "string"
-      ? restaurantNameById.get(order.restaurantId) || order.restaurantId
-      : "—";
+    typeof order.restaurantName === "string" && order.restaurantName
+      ? order.restaurantName
+      : typeof order.restaurantId === "string"
+        ? restaurantNameById.get(order.restaurantId) || order.restaurantId
+        : "—";
   netStatus(elements.trackRestaurant, restaurantName);
   netHidden(elements.trackContent, false);
   netHidden(elements.trackError, true);
+}
+
+function trackStatusMessage(status, live) {
+  const label = ORDER_STATUS_LABELS[status] || status || "Updated";
+  if (isTerminalOrderStatus(status)) {
+    return `Order status: ${label}. This order is complete.`;
+  }
+  return live
+    ? `Order status: ${label}. Live updates connected.`
+    : `Order status: ${label}. Updates every 5 seconds.`;
+}
+
+function startTrackStream(orderId) {
+  if (
+    typeof fetch !== "function" ||
+    typeof AbortController === "undefined" ||
+    !orderId
+  ) {
+    return;
+  }
+  stopTrackStream();
+  const token = trackStreamToken;
+  const controller = new AbortController();
+  trackStreamController = controller;
+
+  const fallBackToPolling = () => {
+    if (token !== trackStreamToken) {
+      return;
+    }
+    if (trackStreamController === controller) {
+      trackStreamController = null;
+    }
+    trackStreamActive = false;
+    if (
+      !connected ||
+      trackedOrderId !== orderId ||
+      document.body.dataset.view !== "track"
+    ) {
+      return;
+    }
+    const label =
+      (elements.trackStatusBadge && elements.trackStatusBadge.textContent) ||
+      "Updated";
+    setTrackStatus(`Order status: ${label}. Updates every 5 seconds.`);
+    scheduleTrackPoll();
+  };
+
+  void (async () => {
+    try {
+      const response = await fetch(
+        `/api/orders/${encodeURIComponent(orderId)}/stream`,
+        {
+          headers: {
+            authorization: `Bearer ${currentToken}`,
+            accept: "text/event-stream",
+          },
+          signal: controller.signal,
+        },
+      );
+      if (
+        token !== trackStreamToken ||
+        !connected ||
+        trackedOrderId !== orderId ||
+        document.body.dataset.view !== "track"
+      ) {
+        return;
+      }
+      if (!response.ok) {
+        if (response.status === 401) {
+          clearSession(SESSION_ENDED_MESSAGE);
+          return;
+        }
+        fallBackToPolling();
+        return;
+      }
+      const contentType =
+        response.headers && typeof response.headers.get === "function"
+          ? response.headers.get("content-type") || ""
+          : "";
+      if (!contentType.toLowerCase().includes("text/event-stream")) {
+        fallBackToPolling();
+        return;
+      }
+      trackStreamActive = true;
+      if (trackTimer !== null) {
+        clearTimeout(trackTimer);
+        trackTimer = null;
+      }
+      let latestStatus = "";
+      await consumeSse(response, (event) => {
+        if (
+          token !== trackStreamToken ||
+          !connected ||
+          trackedOrderId !== orderId ||
+          document.body.dataset.view !== "track"
+        ) {
+          return;
+        }
+        if (
+          !event ||
+          typeof event !== "object" ||
+          (event.type !== "snapshot" && event.type !== "status") ||
+          !event.order ||
+          typeof event.order !== "object"
+        ) {
+          return;
+        }
+        renderTrackedOrder(event.order);
+        latestStatus =
+          typeof event.order.status === "string" ? event.order.status : "";
+        setTrackStatus(trackStatusMessage(latestStatus, true));
+      });
+      if (token !== trackStreamToken) {
+        return;
+      }
+      if (isTerminalOrderStatus(latestStatus)) {
+        trackStreamController = null;
+        trackStreamActive = false;
+        return;
+      }
+      fallBackToPolling();
+    } catch {
+      fallBackToPolling();
+    }
+  })();
 }
 
 async function loadTrackedOrder(showLoading) {
@@ -2501,6 +2728,7 @@ async function loadTrackedOrder(showLoading) {
   }
   netHidden(elements.trackError, true);
   let succeeded = false;
+  let terminal = false;
   try {
     const response = await fetch(
       `/api/orders/${encodeURIComponent(trackedOrderId)}`,
@@ -2523,11 +2751,15 @@ async function loadTrackedOrder(showLoading) {
       );
     }
     renderTrackedOrder(payload);
-    const label =
-      ORDER_STATUS_LABELS[payload && payload.status] ||
-      (payload && payload.status) ||
-      "Updated";
-    setTrackStatus(`Order status: ${label}. Updates every 5 seconds.`);
+    const status = typeof payload?.status === "string" ? payload.status : "";
+    terminal = isTerminalOrderStatus(status);
+    if (terminal) {
+      stopTrackPolling();
+    }
+    setTrackStatus(trackStatusMessage(status, false));
+    if (!terminal && showLoading) {
+      startTrackStream(trackedOrderId);
+    }
     succeeded = true;
   } catch (error) {
     if (requestId !== trackRequestId) {
@@ -2545,7 +2777,7 @@ async function loadTrackedOrder(showLoading) {
     if (requestId === trackRequestId) {
       trackBusy = false;
       syncControls();
-      if (succeeded && connected) {
+      if (succeeded && connected && !terminal) {
         scheduleTrackPoll();
       }
     }
@@ -2596,6 +2828,7 @@ function renderOrderHistory(orders) {
     button.type = "button";
     safeSetAttribute(button, "aria-label", `Track order ${order.id}`);
     on(button, "click", () => {
+      stopTrackPolling();
       trackedOrderId = order.id;
       sessionStorage.setItem(ORDER_KEY, order.id);
       if (elements.trackOrderId) {
@@ -2669,6 +2902,7 @@ async function handleTrackSubmit(event) {
     setTrackStatus("Start demo or connect a token to track an order.");
     return;
   }
+  stopTrackPolling();
   trackedOrderId = value;
   sessionStorage.setItem(ORDER_KEY, value);
   netHidden(elements.trackContent, true);
@@ -3041,6 +3275,7 @@ function setupUi() {
   });
   on(elements.trackRetry, "click", () => {
     if (trackedOrderId) {
+      stopTrackPolling();
       void loadTrackedOrder(true);
     }
   });
@@ -3157,6 +3392,7 @@ async function activateSession(tokenValue) {
   showWelcome();
   setAuthStatus("Connected.");
   setChatStatus("Genie is ready.");
+  await loadGenieContext(tokenValue);
   setCartStatus("");
   setChatRetryVisible(false);
 
@@ -3457,6 +3693,7 @@ async function sendMessage(event) {
       assistantParagraph = appendStreamingMessage();
     }
     assistantParagraph.textContent = reply;
+    appendSpeakControl(assistantParagraph.parentNode, reply);
     renderTrace(Array.isArray(completed.toolCalls) ? completed.toolCalls : []);
     history.push({ role: "user", content: message });
     history.push({ role: "assistant", content: reply });

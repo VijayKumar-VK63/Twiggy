@@ -24,6 +24,12 @@ The token is returned once and only its hash is stored.
 
 Tokens are bearer tokens: one raw token is issued per session and only its SHA-256 hash is stored. Each token expires 30 days after issue (`TOKEN_TTL_DAYS = 30`); an expired or revoked token returns `401 {"error":"unauthorized"}`. Passwords are stored as salted scrypt hashes. Email addresses are stored lowercased and trimmed. Addresses are stored as text and are not geocoded; `lat` and `lng` are set to the centre of the user's city.
 
+## Transport limits and response headers
+
+- Every response carries `X-Request-Id` (a UUID), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), geolocation=(), microphone=(self)`, `Strict-Transport-Security`, and a same-origin CSP. API and MCP responses also send `Cache-Control: no-store`; MCP overrides that on hijacked responses to `no-store, no-transform`.
+- JSON bodies are limited to 16 KiB by default, including `/mcp`. `/api/genie/chat` and `/api/genie/chat/stream` allow up to 64 KiB. Too-large bodies return `413 {"error":"request body too large"}`; malformed JSON returns `400 {"error":"invalid JSON body"}` and unsupported media types return `415 {"error":"unsupported media type"}`.
+- Fixed-window in-memory limits are keyed by route and client IP for 60 seconds: `20` eval tokens, `5` signups, `10` logins, `30` Genie chat turns, `60` order placements, `60` group creates, `60` group joins, and `120` MCP requests. Exceeding a limit returns `429 {"error":"rate limited"}` with `Retry-After`; the global limiter skips the Genie chat paths because they enforce their own limit.
+
 ## Search and menus
 
 Both endpoints require `Authorization: Bearer <token>`. A missing or invalid token returns `401 {"error":"unauthorized"}`.
@@ -69,6 +75,7 @@ A user has one cart, and every item in it must belong to the same restaurant. Ca
 | place order | `POST /api/orders` | `place_order` |
 | list orders | `GET /api/orders` | not an MCP tool |
 | track order | `GET /api/orders/:id` | `track_order` |
+| stream order status | `GET /api/orders/:id/stream` | not an MCP tool |
 | cancel order | `POST /api/orders/:id/cancel` | `cancel_order` |
 
 ### Cart endpoints
@@ -132,7 +139,7 @@ An empty cart returns `{"restaurantId": null, "items": [], "total": 0}`. `lineTo
 
 An order is only placed with a valid, unexpired, unused confirmation id from preview, bound to the user, the cart contents, and the total. The confirmation is stored in SQLite, expires after five minutes, and records the user, cart hash, and total. `requiresHighValueAck` is true only when `total > 2000`; orders over ₹2000 need `acknowledgeHighValue: true` at placement. Preview does not clear or reserve the cart.
 
-`POST /api/orders` takes `{"confirmationId":"...","acknowledgeHighValue":true,"acknowledgeOverBudget":true}`. `confirmationId` is a required string of 1 to 64 characters; `acknowledgeHighValue` and `acknowledgeOverBudget` are optional booleans; extra fields are rejected. In one transaction, in this order, the API checks:
+`POST /api/orders` takes `{"confirmationId":"...","acknowledgeHighValue":true,"acknowledgeOverBudget":true,"idempotencyKey":"retry-1"}`. `confirmationId` is a required string of 1 to 64 characters; `acknowledgeHighValue` and `acknowledgeOverBudget` are optional booleans; `idempotencyKey` is an optional string of at most 200 characters; extra fields are rejected. In one transaction, in this order, the API checks:
 
 1. The confirmation exists for this user: otherwise `404 {"error":"confirmation not found"}`.
 2. The confirmation has not been used: otherwise `409 {"error":"confirmation already used"}`.
@@ -141,7 +148,7 @@ An order is only placed with a valid, unexpired, unused confirmation id from pre
 5. The restaurant is open: otherwise `409 {"error":"restaurant closed"}`.
 6. If the total is over 2000 rupees, `acknowledgeHighValue` must be `true`: otherwise `400 {"error":"acknowledgeHighValue: must be true for orders over 2000 rupees"}`. This failure does not consume the confirmation.
 
-On success the confirmation is marked used, the order stores an item and price snapshot, the cart is cleared, and the response is `201`:
+On success the confirmation is marked used, the order stores an item and price snapshot plus `confirmation_id` and any `idempotency_key`, the cart is cleared, and the response is `201`:
 
 ```json
 {
@@ -168,7 +175,11 @@ On success the confirmation is marked used, the order stores an item and price s
 
 Order ETA uses the restaurant's `prep_minutes` and the user's coordinates (or city-centre fallback) with the same haversine and 20 km/h rules as search.
 
-`GET /api/orders` returns an array of the bearer user's orders, each with clock-recomputed status, sorted by `placedAt` descending and then id descending. It does not include other users' orders.
+### Order idempotency
+
+`POST /api/orders` accepts an idempotency key in the body (`idempotencyKey`) or the `idempotency-key` header; when the body has a string key it wins over the header. Keys are trimmed, empty keys are treated as absent, and keys longer than 200 characters return `400 {"error":"idempotencyKey: must be at most 200 characters"}`. A fresh placement returns `201 {"order":...}`. Reusing the same key for the same user returns `200 {"order":...,"idempotent":true}` with the existing order, including after the confirmation is consumed or the cart changes; the unique `(user_id, idempotency_key)` index and in-transaction lookup prevent duplicate orders under concurrent retries. A used confirmation with a different or absent key still returns `409 {"error":"confirmation already used"}`. Failed acknowledgement or validation checks do not reserve the key.
+
+`GET /api/orders` returns an array of the bearer user's orders, each with clock-recomputed status, sorted by `placedAt` descending and then id descending. It does not include other users' orders. Orders placed through a group are stored with the group's host as owner and `group_id` set, so they also appear in the host's order list.
 
 `GET /api/orders/:id` returns an order object directly and recomputes its status at the current clock. An unknown order or another user's order returns `404 {"error":"order not found"}`.
 
@@ -186,6 +197,108 @@ Order status is computed from the clock, not stored. It is derived from the stor
 
 If `etaMinutes <= prepMinutes`, the effective ETA is `prepMinutes + 1`. Cancellation is allowed only for `PLACED`, `ACCEPTED`, and `PREPARING`.
 
+### Order status stream
+
+`GET /api/orders/:id/stream` requires a valid bearer token for the order owner. Missing auth returns `401 {"error":"unauthorized"}` and an unknown or foreign order returns `404 {"error":"order not found"}`. A valid stream returns `200` with `Content-Type: text/event-stream; charset=utf-8`, `Cache-Control: no-cache, no-transform`, `Connection: keep-alive`, and `X-Accel-Buffering: no`.
+
+- The first event is `data: {"type":"snapshot","order":{...}}\n\n`.
+- If the order is already terminal (`DELIVERED` or `CANCELLED`), the stream ends immediately.
+- Otherwise status is polled every two seconds; each changed status emits `data: {"type":"status","order":{...}}\n\n`, and a terminal status closes the stream.
+- A comment heartbeat `: keep-alive\n\n` is sent every 15 seconds and streams have a 120-second maximum lifetime.
+- At most four active streams per user are allowed; a fifth returns `429 {"error":"too many active order streams"}` with `Retry-After: 5`. At most 64 streams globally are allowed; beyond that the API returns `503 {"error":"order tracking at capacity"}` with `Retry-After: 2`. Capacity is released on disconnect, terminal status, lifetime expiry, or stream error.
+
+The frontend prefers this stream and falls back to polling `GET /api/orders/:id` every five seconds when streaming is unavailable, ends non-terminal, or errors.
+
+## Group ordering
+
+Group ordering is available on HTTP `/api/groups` and is not exposed as MCP tools. All routes require a bearer token; missing or invalid auth returns `401 {"error":"unauthorized"}`. A user opens at most three `OPEN` groups as host, groups expire lazily after 24 hours (`EXPIRED` increments `revision` once), and only active members can read a group. A host is the only member allowed to issue/revoke invitations, remove participants, preview/checkout, or cancel a group order. Membership caps are 10 active members, 20 basket lines per member, 50 basket lines per group, and quantity 10 per line.
+
+| Operation | Method and path | Who |
+| --- | --- | --- |
+| create group | `POST /api/groups` | authenticated user |
+| list open groups | `GET /api/groups?limit=20` | authenticated user |
+| read group | `GET /api/groups/:groupId` | active member (any status) |
+| join group | `POST /api/groups/join` | authenticated user with invite token |
+| issue invitation | `POST /api/groups/:groupId/invitations` | host |
+| revoke invitation(s) | `POST /api/groups/:groupId/invitations/revoke` | host |
+| leave group | `POST /api/groups/:groupId/leave` | participant |
+| remove member | `POST /api/groups/:groupId/members/:memberId/remove` | host |
+| cancel group | `POST /api/groups/:groupId/cancel` | host |
+| group menu | `GET /api/groups/:groupId/menu` | active member |
+| view basket | `GET /api/groups/:groupId/items` | active member |
+| add basket item | `POST /api/groups/:groupId/items` | active member |
+| set basket quantity | `PUT /api/groups/:groupId/items/:dishId` | line owner |
+| delete basket line | `DELETE /api/groups/:groupId/items/:dishId` | line owner |
+| clear own basket lines | `DELETE /api/groups/:groupId/items` | active member |
+| preview group order | `POST /api/groups/:groupId/preview` | host |
+| checkout group order | `POST /api/groups/:groupId/checkout` | host |
+| read group order | `GET /api/groups/:groupId/order` | active member |
+| cancel group order | `POST /api/groups/:groupId/order/cancel` | host |
+
+### Group lifecycle and invitations
+
+`POST /api/groups` takes `{"restaurantId":"R001","name":"Friday lunch","budget":2000}`; `restaurantId` is required (1–64 characters), `name` is optional and trimmed to 1–80 characters, and `budget` is an optional integer from 0 to 1,000,000. The restaurant must exist and be open. The creator becomes the active `HOST` member. Responses return a group snapshot with `id`, `name`, `status` (`OPEN`, `PLACED`, `CANCELLED`, `EXPIRED`), `revision`, `budget`, `maxMembers`, `memberCount`, `myRole`, a public `restaurant` summary, timestamps, and active `members`. Members expose `userId`, `displayName` (`Host` or `Member <first six user-id characters uppercased>`), `role`, `status`, and `joinedAt`; emails and addresses are never returned. Errors include `404 {"error":"restaurant not found"}`, `409 {"error":"restaurant closed"}`, and `409 {"error":"group limit reached"}`.
+
+`GET /api/groups` lists only `OPEN` groups where the caller is an active member, sorted by `updatedAt` descending then id descending. `limit` is 1–50 and defaults to 20; each summary omits `members`. `GET /api/groups/:groupId` returns the full snapshot to an active member even after the group is `PLACED`, `CANCELLED`, or `EXPIRED`; a nonmember gets `404 {"error":"group not found"}`.
+
+`POST /api/groups/:groupId/invitations` creates a random 256-bit invite token, returns the raw token and `sharePath` (`/groups/join#<token>`) once, and stores only the SHA-256 token digest. The invitation expires after 24 hours, capped by the group's expiry. Issuing a new invitation revokes earlier active invitations for that group. Invitations increments the group `revision`; response shape is `{"invitation":{"id","groupId","createdAt","expiresAt","sharePath"},"token":"..."}`. Nonhosts get `404` or `403`; closed groups get `409 {"error":"group closed"}`.
+
+`POST /api/groups/join` takes `{"token":"<43-character base64url token>"}`. An invalid, expired, revoked, or closed-group token returns `404 {"error":"invitation is invalid or expired"}`. A user removed from the group gets `403 {"error":"forbidden"}`. A left participant may rejoin with a fresh token; an already-active member gets `200` and the current snapshot without a revision bump. A full group returns `409 {"error":"group full"}`. Successful joins create/restore an active `PARTICIPANT` membership and increment `revision`.
+
+`POST /api/groups/:groupId/invitations/revoke` optionally takes `{"invitationId":"..."}` to revoke one active invitation, or an empty body to revoke all active invitations. It returns `{"groupId","revision","revokedCount"}`. An unknown or already-revoked invitation returns `404 {"error":"invitation not found"}`. `POST /api/groups/:groupId/leave` is participant-only (the host gets `409 {"error":"host cannot leave"}`) and returns `{"groupId","status":"LEFT","revision"}`, deleting the participant's basket lines and incrementing `revision`. `POST /api/groups/:groupId/members/:memberId/remove` returns the updated snapshot; removing the host returns `400 {"error":"cannot remove host"}`, an inactive member returns `404 {"error":"member not found"}`, and `revision` increments. Removing a participant also deletes their basket lines; a removed participant cannot rejoin. `POST /api/groups/:groupId/cancel` sets `CANCELLED`, increments `revision`, revokes all invitations, and returns the snapshot. Group mutation routes require `OPEN`; otherwise they return `409 {"error":"group closed"}`.
+
+### Group menu and shared basket
+
+`GET /api/groups/:groupId/menu` returns `{group:{id,status,revision},restaurant:{...},dishes:[...]}` for an active member. Dishes belong to the group's restaurant, are sorted by name then id, and are filtered by the caller's current diet, Jain, and allergen profile; `isOpen` and ETA metadata use `Asia/Kolkata` and the server clock.
+
+The basket snapshot returned by basket reads and writes contains `groupId`, `status`, `revision`, `restaurant`, `groupBudget`, `remainingGroupBudget`, `total`, `itemCount`, `lineCount`, `checkoutReady`, `mySummary`, `memberTotals`, `items`, and aggregated `aggregatedItems`. `items` are sorted by `userId` then `dishId`, include `displayName` and `canEdit` (true only for the viewer's own line), and never expose emails. `memberTotals` lists active members with quantity, line count, subtotal, and `isMe`; `mySummary` reports the viewer's quantities, subtotal, saved budget, and remaining budget.
+
+- `POST /api/groups/:groupId/items` takes `{"dishId":"D0001","quantity":2,"expectedRevision":3}`; `quantity` defaults to 1 and must be 1–10. Adding an existing dish for the same member sums quantities; a cumulative quantity over 10 returns `400 {"error":"quantity: must be at most 10"}`. An optional `expectedRevision` must equal the current group revision or the route returns `409 {"error":"revision conflict","currentRevision":N}`.
+- `PUT /api/groups/:groupId/items/:dishId` takes `{"quantity":0..10,"expectedRevision":3}` (`quantity` is required). It updates only the caller's line; `0` removes the line. Setting the same quantity is a no-op that does not bump `revision`. Increasing quantity rechecks the dish guardrails, restaurant open state, member budget, and group budget. Decreasing or removing works while the restaurant is closed, but still requires the group to be `OPEN`.
+- `DELETE /api/groups/:groupId/items/:dishId` removes one of the caller's lines and `DELETE /api/groups/:groupId/items` clears all of the caller's lines. Both accept optional `?expectedRevision=N` and increment `revision` only when a line is actually deleted; a malformed revision returns `400 {"error":"expectedRevision: must be a positive integer"}`. Other users' lines return `404 {"error":"dish not in group basket"}`.
+- Add and increase checks include caps (`409` with the configured cap message), dish availability (`409 {"error":"dish is not available for this group"}`), guardrails (`409 {"error":"dish not allowed: ..."}`), closed restaurant (`409 {"error":"restaurant closed"}`), saved per-member budget (`409 {"error":"member budget exceeded"}`), and group budget (`409 {"error":"group budget exceeded"}`). The group's restaurant is fixed at creation; personal carts are separate.
+
+### Group preview, checkout, and order
+
+`POST /api/groups/:groupId/preview` is host-only and requires an open group, an open restaurant, and a non-empty basket that passes every active member's current profile, every member's saved budget, and the group budget. No personal cart is cleared. It creates a single-use five-minute confirmation (capped by group expiry) bound to the host, group, group `revision`, and a canonical snapshot hash covering group/member profiles, lines, prices, and restaurant open state. Response:
+
+```json
+{
+  "confirmationId": "...",
+  "expiresAt": "2026-12-25T07:32:00.000Z",
+  "groupId": "...",
+  "groupRevision": 4,
+  "restaurantId": "R001",
+  "restaurantName": "Pune Spice",
+  "items": [
+    { "dishId": "D0001", "name": "Chai", "price": 100, "quantity": 3, "lineTotal": 300 }
+  ],
+  "contributions": [
+    {
+      "userId": "...",
+      "displayName": "Host",
+      "role": "HOST",
+      "dishId": "D0001",
+      "dishName": "Chai",
+      "quantity": 2,
+      "unitPrice": 100,
+      "lineTotal": 200
+    }
+  ],
+  "total": 300,
+  "budget": 2000,
+  "requiresHighValueAck": false,
+  "etaMinutes": 14,
+  "simulated": true
+}
+```
+
+`POST /api/groups/:groupId/checkout` takes `{"confirmationId":"...","acknowledgeHighValue":false,"idempotencyKey":"group-retry-1"}` (body or `idempotency-key` header; same 200-character rule as personal orders). It is host-only. A repeated key for the same host returns `200 {"order":...,"idempotent":true}` even after the group is `PLACED`; a key used for a different group/order returns `409 {"error":"idempotencyKey already used"}`. Otherwise the group must be `OPEN`, the confirmation must belong to the host/group, be unused and unexpired, and the recomputed group revision, snapshot hash, member policies, and budgets must still match; failures return `409 {"error":"confirmation already used"}`, `409 {"error":"confirmation expired"}`, `409 {"error":"group changed since preview"}`, or the basket policy error (`409`, e.g. `group basket is empty`, `group basket contains a dish not allowed for a member`). Totals over 2000 rupees require `acknowledgeHighValue: true`, otherwise `400 {"error":"acknowledgeHighValue: must be true for orders over 2000 rupees"}` without consuming the confirmation.
+
+On success the confirmation is marked used, an order row is inserted with `group_id` and aggregated `items`, immutable per-member `group_order_contributions` are stored with display names only, the group basket is cleared, group status becomes `PLACED` with `revision + 1`, and all invitations are revoked. The response is `201 {"order":{...}}` where the order view includes `id`, `groupId`, `restaurantId`, `restaurantName` (when available), `items`, `contributions` (`userId`, `displayName`, `dishId`, `dishName`, `quantity`, `unitPrice`, `lineTotal`), `total`, clock-derived `status`, `placedAt`, `etaMinutes`, and `cancelledAt`. The host's personal cart is untouched.
+
+`GET /api/groups/:groupId/order` returns the group order to any active member (including a participant) and `404 {"error":"order not found"}` before placement. `POST /api/groups/:groupId/order/cancel` is host-only and follows the same cancellation window as personal orders (`PLACED`, `ACCEPTED`, `PREPARING`); otherwise it returns `409 {"error":"order cannot be cancelled"}`.
+
 ## MCP server
 
 The MCP endpoint is `http://localhost:3000/mcp` using Streamable HTTP. Every request requires `Authorization: Bearer <token>`, using the same bearer token as the HTTP API. A missing or invalid token returns `401 {"error":"unauthorized"}` before body parsing.
@@ -201,11 +314,11 @@ The server is stateless: there is no MCP session, session id, or resumable strea
 | `view_cart` | none | `GET /api/cart` |
 | `clear_cart` | none | `DELETE /api/cart` |
 | `preview_order` | none | `POST /api/orders/preview` |
-| `place_order` | `confirmationId`, `acknowledgeHighValue?`, `acknowledgeOverBudget?` | `POST /api/orders` |
+| `place_order` | `confirmationId`, `acknowledgeHighValue?`, `acknowledgeOverBudget?`, `idempotencyKey?` | `POST /api/orders` |
 | `track_order` | `orderId` | `GET /api/orders/:id` |
 | `cancel_order` | `orderId` | `POST /api/orders/:id/cancel` |
 
-`search_restaurants` uses the same filters and defaults as the HTTP route; `openOnly` is a boolean in MCP and is converted to `"true"` or `"false"` for the query string. Input schemas reject unknown fields. In particular, `place_order` requires a `confirmationId` from `preview_order`; the MCP server does not invent one.
+`search_restaurants` uses the same filters and defaults as the HTTP route; `openOnly` is a boolean in MCP and is converted to `"true"` or `"false"` for the query string. Input schemas reject unknown fields. In particular, `place_order` requires a `confirmationId` from `preview_order`; the MCP server does not invent one. The optional `idempotencyKey` is forwarded to `POST /api/orders`, so an MCP retry can receive `200 {"order":...,"idempotent":true}` instead of placing twice. Group ordering routes are HTTP-only and are not exposed as MCP tools. `/mcp` requests are limited to 16 KiB and 120 requests per minute; responses use `Cache-Control: no-store` (`no-store, no-transform` on hijacked MCP responses).
 
 ### Connect with MCP Inspector
 
@@ -219,9 +332,11 @@ The server is stateless: there is no MCP session, session id, or resumable strea
 
 Open `http://localhost:3000/genie` after starting the API. The page is served locally from `apps/api/public/genie/` with no CDN, framework, or added dependency. **Start demo** creates a `veg`, no-allergen, Bengaluru, budget `600` eval-token user and stores the token only in `sessionStorage`. Users can also create an email/password account (`POST /api/auth/signup`), log in (`POST /api/auth/login`), paste an existing token, or disconnect; Disconnect calls `POST /api/auth/logout` and clears local state even if that request fails. The client shows the profile and cart, loads `GET /api/orders` into an order-history list with refresh, keeps the last 20 user/assistant messages as chat history, and refreshes `GET /api/cart` and order history after relevant replies. All server-derived text is rendered with `textContent`.
 
-The dark-plum, orange, and cream interface is responsive down to 390px and includes keyboard focus styles, a skip link, mobile navigation, and reduced-motion support. Script-driven scrolling switches to instant behavior under `prefers-reduced-motion: reduce`; opening the cart moves focus into the visible drawer and closing it restores focus to the cart button. The page provides signup/login fields, city/text search, cuisine chips, price/rating/ETA/open filters, real restaurant menus, a cart drawer with direct `Preview order` and `Confirm and place order` actions, streaming Genie chat with tool traces and optional browser voice input, profile editing, order history, and order tracking. Direct cart preview calls the same `POST /api/orders/preview` endpoint, displays over-budget and high-value warnings, requires an extra high-value acknowledgement click, sends any required acknowledgement flags to `POST /api/orders`, invalidates stale previews after cart or profile changes, and opens the placed order in tracking. Diet discovery filters are applied by the browser from fetched menu payloads (six concurrent fetches, 60-second menu cache, cleared on sign-out/session end); no diet or open-status values are invented. Blocked dishes show the server's guardrail reason and cannot be added. The order view polls `GET /api/orders/:id` every 5 seconds and stops when leaving the view or ending the session. Loading, empty, retry, error, and session-ended states are explicit; a `401` clears local auth state. The script uses no `innerHTML`, no `localStorage`, and no `https://` URL.
+The dark-plum, orange, and cream interface is responsive down to 390px and includes keyboard focus styles, a skip link, mobile navigation, and reduced-motion support. Script-driven scrolling switches to instant behavior under `prefers-reduced-motion: reduce`; opening the cart moves focus into the visible drawer and closing it restores focus to the cart button. The page provides signup/login fields, time-aware meal context, city/text search, cuisine chips, price/rating/ETA/open filters, real restaurant menus, a cart drawer with direct `Preview order` and `Confirm and place order` actions, streaming Genie chat with tool traces, optional browser voice input and speech output, profile editing, order history, and live order tracking. Direct cart preview calls the same `POST /api/orders/preview` endpoint, displays over-budget and high-value warnings, requires an extra high-value acknowledgement click, sends any required acknowledgement flags to `POST /api/orders`, invalidates stale previews after cart or profile changes, and opens the placed order in tracking. Diet discovery filters are applied by the browser from fetched menu payloads (six concurrent fetches, 60-second menu cache, cleared on sign-out/session end); no diet or open-status values are invented. Blocked dishes show the server's guardrail reason and cannot be added. The order view streams `GET /api/orders/:id/stream` over SSE for live updates and falls back to polling `GET /api/orders/:id` every five seconds when streaming is unavailable, ends non-terminal, or errors; both stop when leaving the view or ending the session. Loading, empty, retry, error, and session-ended states are explicit; a `401` clears local auth state. The script uses no `innerHTML`, no `localStorage`, and no `https://` URL.
 
 `POST /api/genie/chat` requires `Authorization: Bearer <token>` and returns JSON.
+
+`GET /api/genie/context` requires the same bearer token and returns a time-aware, no-store context: `city`, `diet`, `budget`, `mealPeriod`, `mealLabel`, a greeting, a suggested `prompt` using the current profile, and `generatedAt`. Meal period and greeting use the server clock in `Asia/Kolkata`. The deterministic language layer canonicalizes English, Hindi/Devanagari, and Hinglish messages (including yes/no and numeric commands) while preserving the original text for display.
 
 ### Persistent conversations
 

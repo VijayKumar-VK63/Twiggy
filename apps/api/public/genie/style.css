@@ -1500,6 +1500,28 @@ textarea:focus {
   background: rgba(255, 138, 61, 0.16);
 }
 
+.message-speak {
+  margin-top: 0.4rem;
+  padding: 0.2rem 0.55rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+
+.message-speak:hover,
+.message-speak:focus-visible {
+  color: var(--cream);
+  border-color: var(--accent);
+}
+
+#genie-context:empty {
+  display: none;
+}
+
 .message-assistant {
   align-self: flex-start;
 }

@@ -7,7 +7,7 @@ npm install
 npm test
 ```
 
-Verified on 27 December 2026 with fixtures present: **320 passing** (`233` API, `32` core, `20` data, `35` evals).
+Verified on 27 December 2026 with fixtures present: **362 passing** (`271` API, `36` core, `20` data, `35` evals).
 
 Without `packages/data/fixtures/` the data integration tests are skipped with a warning. Set `TWIGGY_REQUIRE_FIXTURES=1` to make a missing fixture directory fail instead.
 
@@ -18,8 +18,12 @@ The frontend checks run as part of the API suite:
 - `apps/api/src/genieFrontend.test.ts` preserves the minimal legacy page contract.
 - `apps/api/src/genieFrontend.ui.test.ts` executes the full frontend script in a VM with a DOM harness. It covers discovery, menu guardrails, cart and drawer focus, direct cart preview and confirmation with high-value/over-budget acknowledgements and preview invalidation after cart changes, loading/empty/error/retry states, 60-second menu-cache expiry, 401 session clearing, signup/login/logout controls, streaming chat, order history, profile editing, tracking cleanup, voice input, menu-derived diet filters, reduced-motion scrolling, and logout revocation.
 - `apps/api/src/genie.providers.test.ts` includes deterministic multi-turn coverage for swap/add-more/cheaper/Jain/non-veg flows, last-order and reorder, preference memory persistence (including replacement/removal of allergens), unsafe swaps, and SSE ordering.
+- `apps/api/src/genie.language.test.ts` covers English/Hindi/Hinglish normalization, confirmation variants, deterministic language flows, and the authenticated `/api/genie/context` endpoint.
+- `apps/api/src/groups.test.ts` covers group lifecycle limits, one-time SHA-256-digest invitations and rotation/revocation, join/leave/remove/cancel permissions, menu filtering, collaborative basket ownership/aggregation, revisions, budgets/guardrails, profile-change invalidation, preview invalidation, high-value acknowledgement, immutable contributions, idempotent checkout, order tracking/cancellation, and expiry. `packages/core/src/groups.test.ts` covers pure group constants/helpers.
+- `apps/api/src/orders.test.ts` includes idempotency replay, header/body precedence, concurrent retry, failed-ack non-reservation, cross-key/per-user isolation, and live order SSE streaming/heartbeat/terminal/capacity behavior. `apps/api/src/mcp.test.ts` includes MCP idempotency replay.
+- `apps/api/src/security.test.ts` verifies security headers, unique request IDs, MCP `no-store, no-transform`, default/MCP/Genie body-size boundaries, and Genie chat oversized-body errors. `apps/api/src/rateLimit.test.ts` covers eval, order, MCP, and group limit windows.
 - `apps/api/src/conversations.test.ts` covers authenticated conversation CRUD, user isolation, persistent messages/tool metadata, server-restored multi-turn history, and saved failures when providers are unavailable.
-- `apps/api/src/db.migrations.test.ts` covers fresh schema creation, recorded migration versions, idempotent reruns, indexes, legacy token expiry, and rejection/deletion of expired tokens.
+- `apps/api/src/db.migrations.test.ts` covers fresh schema creation, recorded migration versions, idempotent reruns, token/order indexes, v5 idempotency/confirmation columns, v6 group tables and `group_id` index, legacy token expiry, and rejection/deletion of expired tokens.
 - `apps/api/src/root.test.ts` checks direct SPA page/deep-link responses, and the UI harness exercises saved conversation creation/reopen and the shared cart page.
 - `apps/api/src/restaurants.test.ts` verifies newly recognized instruction-bearing descriptions are withheld by both search and menu responses, including when an old database row still has its untrusted flag unset.
 
@@ -54,6 +58,7 @@ The normal `npm run dev:api` entrypoint uses the live wall clock. Fixture restau
 
 ## Security checks
 
+- `apps/api/src/security.test.ts` covers security headers, request IDs, cache headers, body limits, and MCP hijacked-response headers; `rateLimit.test.ts` covers the route limits; `groups.test.ts` covers invitation secrecy, permissions, and immutable contributions.
 - Run a secret scan that excludes `.env`, local databases, generated files, `node_modules`, and reference repositories.
 - Confirm no tracked secrets or fixture files: `git status --short` and review staged diffs before committing.
 - Never call paid providers or inspect `.env` values unless explicitly authorized.

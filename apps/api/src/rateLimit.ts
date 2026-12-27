@@ -5,6 +5,10 @@ export const RATE_LIMITS: Record<string, number> = {
   "/api/auth/signup": 5,
   "/api/auth/login": 10,
   "/api/genie/chat": 30,
+  "/api/orders": 60,
+  "/api/groups": 60,
+  "/api/groups/join": 60,
+  "/mcp": 120,
 };
 
 export type RateLimitDecision =

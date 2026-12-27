@@ -90,4 +90,78 @@ describe("rate limit middleware", () => {
     });
     expect(response.statusCode).toBe(200);
   });
+
+  it("limits order placement to 60 and MCP requests to 120 per minute", async () => {
+    for (let index = 0; index < 60; index += 1) {
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/orders",
+        payload: { confirmationId: "missing" },
+      });
+      expect(response.statusCode).toBe(401);
+    }
+    const blockedOrder = await app.inject({
+      method: "POST",
+      url: "/api/orders",
+      payload: { confirmationId: "missing" },
+    });
+    expect(blockedOrder.statusCode).toBe(429);
+    expect(blockedOrder.json()).toEqual({ error: "rate limited" });
+    expect(Number(blockedOrder.headers["retry-after"])).toBeGreaterThan(0);
+
+    for (let index = 0; index < 120; index += 1) {
+      const response = await app.inject({
+        method: "POST",
+        url: "/mcp",
+        headers: { "content-type": "application/json" },
+        payload: {},
+      });
+      expect(response.statusCode).toBe(401);
+    }
+    const blockedMcp = await app.inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { "content-type": "application/json" },
+      payload: {},
+    });
+    expect(blockedMcp.statusCode).toBe(429);
+    expect(blockedMcp.json()).toEqual({ error: "rate limited" });
+    expect(Number(blockedMcp.headers["retry-after"])).toBeGreaterThan(0);
+  });
+
+  it("limits group creation and joins to 60 requests per path per minute", async () => {
+    for (let index = 0; index < 60; index += 1) {
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/groups",
+        payload: { restaurantId: "R1" },
+      });
+      expect(response.statusCode).toBe(401);
+    }
+    const blockedCreate = await app.inject({
+      method: "POST",
+      url: "/api/groups",
+      payload: { restaurantId: "R1" },
+    });
+    expect(blockedCreate.statusCode).toBe(429);
+    expect(blockedCreate.json()).toEqual({ error: "rate limited" });
+    expect(Number(blockedCreate.headers["retry-after"])).toBeGreaterThan(0);
+
+    for (let index = 0; index < 60; index += 1) {
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/groups/join",
+        payload: { token: "x".repeat(43) },
+      });
+      expect(response.statusCode).toBe(401);
+    }
+    const blockedJoin = await app.inject({
+      method: "POST",
+      url: "/api/groups/join",
+      payload: { token: "x".repeat(43) },
+    });
+    expect(blockedJoin.statusCode).toBe(429);
+    expect(blockedJoin.json()).toEqual({ error: "rate limited" });
+    expect(Number(blockedJoin.headers["retry-after"])).toBeGreaterThan(0);
+  });
 });

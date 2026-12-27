@@ -19,6 +19,16 @@ export type RecentOrder = {
   etaMinutes: number;
 };
 
+export type UsualDish = {
+  dishId: string;
+  name: string;
+  restaurantId: string;
+  restaurantName: string | null;
+  orderCount: number;
+  lastQuantity: number;
+  lastOrderedAt: string;
+};
+
 type RecentOrderRow = {
   id: string;
   restaurant_id: string;
@@ -63,6 +73,69 @@ function parseItems(raw: string): RecentOrderItem[] {
     });
   }
   return items;
+}
+
+export function deriveUsualDishes(
+  orders: RecentOrder[],
+  minOrders = 2,
+): UsualDish[] {
+  const grouped = new Map<
+    string,
+    {
+      dishId: string;
+      name: string;
+      restaurantId: string;
+      restaurantName: string | null;
+      orderIds: Set<string>;
+      lastQuantity: number;
+      lastOrderedAt: string;
+    }
+  >();
+
+  for (const order of orders) {
+    if (order.cancelledAt !== null) continue;
+    for (const item of order.items) {
+      const existing = grouped.get(item.dishId);
+      if (!existing) {
+        grouped.set(item.dishId, {
+          dishId: item.dishId,
+          name: item.name,
+          restaurantId: order.restaurantId,
+          restaurantName: order.restaurantName,
+          orderIds: new Set([order.id]),
+          lastQuantity: item.quantity,
+          lastOrderedAt: order.placedAt,
+        });
+        continue;
+      }
+      existing.orderIds.add(order.id);
+      if (order.placedAt >= existing.lastOrderedAt) {
+        existing.lastOrderedAt = order.placedAt;
+        existing.lastQuantity = item.quantity;
+        existing.name = item.name;
+        existing.restaurantId = order.restaurantId;
+        existing.restaurantName = order.restaurantName;
+      }
+    }
+  }
+
+  return [...grouped.values()]
+    .map((entry) => ({
+      dishId: entry.dishId,
+      name: entry.name,
+      restaurantId: entry.restaurantId,
+      restaurantName: entry.restaurantName,
+      orderCount: entry.orderIds.size,
+      lastQuantity: entry.lastQuantity,
+      lastOrderedAt: entry.lastOrderedAt,
+    }))
+    .filter((entry) => entry.orderCount >= minOrders)
+    .sort(
+      (a, b) =>
+        b.orderCount - a.orderCount ||
+        b.lastOrderedAt.localeCompare(a.lastOrderedAt) ||
+        a.name.localeCompare(b.name),
+    );
 }
 
 export function listRecentOrders(

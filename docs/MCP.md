@@ -12,7 +12,9 @@ Every MCP request requires the same `Authorization: Bearer <token>` header as th
 - The server is stateless: there is no MCP session, session id, server-initiated notification, or resumable stream.
 - Each authenticated request creates a fresh `McpServer` and transport and closes both when the response finishes.
 - There is no MCP OAuth flow; authentication uses the existing bearer token.
-- Tool calls execute the existing Fastify routes in process through `app.inject`, so cart, guardrail, confirmation, and order rules are not duplicated in the MCP layer.
+- Tool calls execute the existing Fastify routes in process through `app.inject`, so cart, guardrail, confirmation, idempotency, and order rules are not duplicated in the MCP layer.
+- Request bodies are limited to 16 KiB; `/mcp` is rate limited to 120 requests per minute per IP. Normal MCP responses use `Cache-Control: no-store`; hijacked streamable-HTTP responses force `Cache-Control: no-store, no-transform`.
+- Group ordering routes are intentionally HTTP-only and are not registered as MCP tools.
 
 ## Tools
 
@@ -25,19 +27,19 @@ Every MCP request requires the same `Authorization: Bearer <token>` header as th
 | `view_cart` | none | `GET /api/cart` |
 | `clear_cart` | none | `DELETE /api/cart` |
 | `preview_order` | none | `POST /api/orders/preview` |
-| `place_order` | `confirmationId`, `acknowledgeHighValue?`, `acknowledgeOverBudget?` | `POST /api/orders` |
+| `place_order` | `confirmationId`, `acknowledgeHighValue?`, `acknowledgeOverBudget?`, `idempotencyKey?` | `POST /api/orders` |
 | `track_order` | `orderId` | `GET /api/orders/:id` |
 | `cancel_order` | `orderId` | `POST /api/orders/:id/cancel` |
 
-Input schemas reject unknown fields. `search_restaurants` accepts `openOnly` as a boolean; the HTTP query uses `"true"` or `"false"`. `place_order` requires a `confirmationId` returned by `preview_order`; the server does not invent one.
+Input schemas reject unknown fields. `search_restaurants` accepts `openOnly` as a boolean; the HTTP query uses `"true"` or `"false"`. `place_order` requires a `confirmationId` returned by `preview_order`; the server does not invent one. `idempotencyKey` is optional, trimmed, and limited to 200 characters; the body value takes precedence if `idempotency-key` is also present.
 
-Successful calls return the route JSON as both `structuredContent` and JSON text. A route response with status `400` or higher returns `isError: true` with the route's error text. Full request and response semantics are in [API.md](API.md).
+Successful calls return the route JSON as both `structuredContent` and JSON text. A route response with status `400` or higher returns `isError: true` with the route's error text. A `place_order` replay for the same user and idempotency key returns the existing order with `idempotent: true` as a successful result. Full request and response semantics are in [API.md](API.md).
 
 ## Confirmation and guardrails
 
 - `add_to_cart` and quantity increases enforce diet, Jain, allergen, budget, and restaurant-open checks in `packages/core` and the API routes.
 - `preview_order` creates a five-minute, single-use confirmation bound to the user, cart contents, and total. Preview does not clear or reserve the cart.
-- `place_order` accepts only a valid, unexpired, unused confirmation for the same user and unchanged cart.
+- `place_order` accepts only a valid, unexpired, unused confirmation for the same user and unchanged cart. Without an idempotency key, retrying a consumed confirmation returns `confirmation already used`; with the original key, retrying returns the existing order as an idempotent replay even though the confirmation is now consumed.
 - Orders above 2000 rupees require `acknowledgeHighValue: true`; the deterministic Genie flow asks for a second confirmation before sending that acknowledgement.
 - Over-budget orders require `acknowledgeOverBudget: true` when requested by the route contract.
 - Cancellation is allowed only before delivery.
@@ -73,4 +75,5 @@ The script checks authentication, tool discovery, schemas, guardrails, confirmat
 - Stateless only; no MCP session or resumable stream.
 - Bearer tokens expire 30 days after issue; `/api/auth/logout` revokes the current token immediately.
 - Local SQLite and in-memory preview/rate-limit state are single-process.
+- Group ordering, including invitations, baskets, and group checkout, is available only through the HTTP API, not MCP tools.
 - The MCP layer inherits every API limitation documented in [API.md](API.md) and the repository [README](../README.md).

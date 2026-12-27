@@ -11,6 +11,7 @@ import {
   MCP_TOOL_NAMES,
 } from "./contract.js";
 import { openDb } from "./db.js";
+import { executeTool, normalizeAndValidateToolArguments } from "./mcp/tools.js";
 
 const restaurants: Restaurant[] = [
   {
@@ -215,6 +216,46 @@ describe("MCP server", () => {
     ]);
   });
 
+  it("normalizes string numbers and booleans without relaxing tool schemas", async () => {
+    const normalized = normalizeAndValidateToolArguments("search_restaurants", {
+      city: "Pune",
+      priceBand: "2",
+      minRating: "4.5",
+      maxEta: "60",
+      limit: "5",
+      openOnly: "true",
+      injected: "ignored",
+    });
+    expect(normalized.error).toBeNull();
+    expect(normalized.args).toEqual({
+      city: "Pune",
+      priceBand: 2,
+      minRating: 4.5,
+      maxEta: 60,
+      limit: 5,
+      openOnly: true,
+    });
+    expect(normalized.coercedFields).toEqual([
+      "priceBand",
+      "minRating",
+      "maxEta",
+      "limit",
+      "openOnly",
+    ]);
+    expect(normalized.droppedFields).toEqual(["injected"]);
+
+    const execution = await executeTool(app, token, "search_restaurants", {
+      city: "Pune",
+      priceBand: "2",
+      limit: "5",
+      openOnly: "true",
+      extra: "not forwarded",
+    });
+    expect(execution.status).toBe(200);
+    expect(execution.body).toMatchObject({ restaurants: expect.any(Array) });
+    expect((execution.body as { restaurants: unknown[] }).restaurants.length).toBeLessThanOrEqual(5);
+  });
+
   it("runs the menu, cart, preview, place, and track flow", async () => {
     const client = await createClient();
 
@@ -306,6 +347,43 @@ describe("MCP server", () => {
     });
     expect(replay.isError).toBe(true);
     expect(resultText(replay)).toContain("confirmation already used");
+
+    const count = (
+      db.prepare("SELECT COUNT(*) AS count FROM orders").get() as {
+        count: number;
+      }
+    ).count;
+    expect(count).toBe(1);
+  });
+
+  it("replays place_order by idempotencyKey and creates only one order", async () => {
+    const client = await createClient();
+    const added = await callTool(client, "add_to_cart", {
+      dishId: "D1",
+      quantity: 1,
+    });
+    expect(added.isError).not.toBe(true);
+    const previewed = await callTool(client, "preview_order");
+    expect(previewed.isError).not.toBe(true);
+    const confirmationId = resultStructured(previewed)
+      .confirmationId as string;
+
+    const first = await callTool(client, "place_order", {
+      confirmationId,
+      idempotencyKey: "mcp-retry-1",
+    });
+    expect(first.isError).not.toBe(true);
+    const firstStructured = resultStructured(first);
+    expect(firstStructured.idempotent).toBeUndefined();
+
+    const replay = await callTool(client, "place_order", {
+      confirmationId,
+      idempotencyKey: "mcp-retry-1",
+    });
+    expect(replay.isError).not.toBe(true);
+    const replayStructured = resultStructured(replay);
+    expect(replayStructured.idempotent).toBe(true);
+    expect(replayStructured.order).toEqual(firstStructured.order);
 
     const count = (
       db.prepare("SELECT COUNT(*) AS count FROM orders").get() as {

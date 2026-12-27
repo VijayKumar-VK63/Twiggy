@@ -113,6 +113,7 @@ type CartItem = {
 type OrderShape = {
   id: string;
   restaurantId: string;
+  restaurantName?: string;
   items: CartItem[];
   total: number;
   status: string;
@@ -120,6 +121,30 @@ type OrderShape = {
   etaMinutes: number;
   cancelledAt: string | null;
 };
+
+type StreamEvent = {
+  type: "snapshot" | "status";
+  order: OrderShape;
+};
+
+function parseOrderEvents(body: string): StreamEvent[] {
+  const events: StreamEvent[] = [];
+  for (const block of body.split("\n\n")) {
+    const data = block
+      .split("\n")
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).trim())
+      .join("\n");
+    if (data) {
+      events.push(JSON.parse(data) as StreamEvent);
+    }
+  }
+  return events;
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 type PreviewShape = {
   confirmationId: string;
@@ -142,7 +167,14 @@ describe("order routes", () => {
     db = openDb(":memory:");
     seedCatalog(db, restaurants, dishes);
     now = new Date(initialNow);
-    app = buildApp(db, { clock: () => now });
+    app = buildApp(db, {
+      clock: () => now,
+      orderStream: {
+        pollIntervalMs: 5,
+        heartbeatIntervalMs: 1000,
+        maxLifetimeMs: 5000,
+      },
+    });
     await app.ready();
     const signup = await app.inject({
       method: "POST",
@@ -228,6 +260,16 @@ describe("order routes", () => {
     app.inject({
       method: "POST",
       url: `${ORDERS_PATH}/${id}/cancel`,
+      headers: headers(authToken),
+    });
+
+  const openStream = (
+    id: string,
+    authToken: string | null = token,
+  ) =>
+    app.inject({
+      method: "GET",
+      url: `${ORDERS_PATH}/${id}/stream`,
       headers: headers(authToken),
     });
 
@@ -422,6 +464,7 @@ describe("order routes", () => {
     expect(body.order).toEqual({
       id: expect.any(String),
       restaurantId: "R1",
+      restaurantName: "Pune Spice",
       items: [
         {
           dishId: "D5",
@@ -441,6 +484,7 @@ describe("order routes", () => {
       [
         "id",
         "restaurantId",
+        "restaurantName",
         "items",
         "total",
         "status",
@@ -489,6 +533,83 @@ describe("order routes", () => {
     });
     expect(listed.statusCode).toBe(200);
     expect(listed.json()).toEqual([body.order]);
+  });
+
+  it("streams live order status changes and closes when delivered", async () => {
+    const { order } = await createOrder();
+    const streamPromise = openStream(order.id);
+    await wait(25);
+    now = new Date(now.getTime() + 60_000);
+    await wait(35);
+    now = new Date(now.getTime() + 60_000);
+    await wait(35);
+    now = new Date(now.getTime() + 8 * 60_000);
+    await wait(35);
+    now = new Date(now.getTime() + (expectedEta - 10) * 60_000);
+    await wait(35);
+
+    const response = await streamPromise;
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["content-type"]).toBe(
+      "text/event-stream; charset=utf-8",
+    );
+    expect(response.headers["cache-control"]).toBe("no-cache, no-transform");
+    const events = parseOrderEvents(response.body);
+    expect(events.map((event) => event.type)).toEqual([
+      "snapshot",
+      "status",
+      "status",
+      "status",
+      "status",
+    ]);
+    expect(events.map((event) => event.order.status)).toEqual([
+      "PLACED",
+      "ACCEPTED",
+      "PREPARING",
+      "OUT_FOR_DELIVERY",
+      "DELIVERED",
+    ]);
+    expect(events.every((event) => event.order.id === order.id)).toBe(true);
+    expect(events[0]?.order.restaurantName).toBe("Pune Spice");
+  });
+
+  it("ends terminal order streams and emits live cancellations", async () => {
+    const { order } = await createOrder();
+    const cancelled = await cancel(order.id);
+    expect(cancelled.statusCode).toBe(200);
+
+    const terminal = await openStream(order.id);
+    expect(terminal.statusCode).toBe(200);
+    expect(
+      parseOrderEvents(terminal.body).map((event) => event.order.status),
+    ).toEqual(["CANCELLED"]);
+
+    const { order: liveOrder } = await createOrder();
+    const streamPromise = openStream(liveOrder.id);
+    await wait(25);
+    const liveCancelled = await cancel(liveOrder.id);
+    expect(liveCancelled.statusCode).toBe(200);
+    const liveResponse = await streamPromise;
+    expect(liveResponse.statusCode).toBe(200);
+    expect(
+      parseOrderEvents(liveResponse.body).map((event) => event.order.status),
+    ).toEqual(["PLACED", "CANCELLED"]);
+  });
+
+  it("rejects unauthenticated and foreign order stream requests", async () => {
+    const { order } = await createOrder();
+    const unauthenticated = await openStream(order.id, null);
+    expect(unauthenticated.statusCode).toBe(401);
+    expect(unauthenticated.json()).toEqual({ error: "unauthorized" });
+
+    const missing = await openStream("missing");
+    expect(missing.statusCode).toBe(404);
+    expect(missing.json()).toEqual({ error: "order not found" });
+
+    const otherToken = await createUser("other-orders@example.com");
+    const foreign = await openStream(order.id, otherToken);
+    expect(foreign.statusCode).toBe(404);
+    expect(foreign.json()).toEqual({ error: "order not found" });
   });
 
   it("requires acknowledgement above 2000 and does not consume on failure", async () => {
@@ -881,5 +1002,185 @@ describe("order routes", () => {
       evalToken,
     );
     expect(response.order.etaMinutes).toBe(expectedEta);
+  });
+
+  it("replays an order for the same user and trimmed idempotency key", async () => {
+    await addCartItem("D5", 1);
+    const previewBody = await previewCart();
+
+    const first = await place({
+      confirmationId: previewBody.confirmationId,
+      idempotencyKey: "  retry-1  ",
+    });
+    expect(first.statusCode).toBe(201);
+    const firstBody = first.json() as {
+      order: OrderShape;
+      idempotent?: boolean;
+    };
+    expect(firstBody.idempotent).toBeUndefined();
+
+    const replay = await place({
+      confirmationId: previewBody.confirmationId,
+      idempotencyKey: "retry-1",
+    });
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toEqual({
+      order: firstBody.order,
+      idempotent: true,
+    });
+
+    const row = db
+      .prepare(
+        `SELECT confirmation_id, idempotency_key
+         FROM orders
+         WHERE id = ?`,
+      )
+      .get(firstBody.order.id) as {
+      confirmation_id: string | null;
+      idempotency_key: string | null;
+    };
+    expect(row).toEqual({
+      confirmation_id: previewBody.confirmationId,
+      idempotency_key: "retry-1",
+    });
+    const count = db
+      .prepare("SELECT COUNT(*) AS count FROM orders")
+      .get() as { count: number };
+    expect(count.count).toBe(1);
+  });
+
+  it("accepts the Idempotency-Key header and replays concurrent retries once", async () => {
+    await addCartItem("D5", 1);
+    const previewBody = await previewCart();
+    const request = () =>
+      app.inject({
+        method: "POST",
+        url: ORDERS_PATH,
+        headers: {
+          ...headers(token),
+          "idempotency-key": "header-key",
+        },
+        payload: { confirmationId: previewBody.confirmationId },
+      });
+
+    const [first, second] = await Promise.all([request(), request()]);
+    expect([first.statusCode, second.statusCode].sort()).toEqual([200, 201]);
+    const bodies = [first.json(), second.json()] as Array<{
+      order: OrderShape;
+      idempotent?: boolean;
+    }>;
+    expect(bodies[0].order).toEqual(bodies[1].order);
+    expect(bodies.filter((body) => body.idempotent === true)).toHaveLength(
+      1,
+    );
+    expect(bodies.filter((body) => body.idempotent === undefined)).toHaveLength(
+      1,
+    );
+    const count = db
+      .prepare("SELECT COUNT(*) AS count FROM orders")
+      .get() as { count: number };
+    expect(count.count).toBe(1);
+  });
+
+  it("does not reserve an idempotency key when placement fails validation", async () => {
+    await addCartItem("D6", 1);
+    const previewBody = await previewCart();
+
+    const missingAck = await place({
+      confirmationId: previewBody.confirmationId,
+      idempotencyKey: "retry-after-ack",
+      acknowledgeOverBudget: true,
+    });
+    expect(missingAck.statusCode).toBe(400);
+
+    const placed = await place({
+      confirmationId: previewBody.confirmationId,
+      idempotencyKey: "retry-after-ack",
+      acknowledgeHighValue: true,
+      acknowledgeOverBudget: true,
+    });
+    expect(placed.statusCode).toBe(201);
+    const placedBody = placed.json() as { order: OrderShape };
+
+    const replay = await place({
+      confirmationId: previewBody.confirmationId,
+      idempotencyKey: "retry-after-ack",
+      acknowledgeHighValue: true,
+      acknowledgeOverBudget: true,
+    });
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toEqual({
+      order: placedBody.order,
+      idempotent: true,
+    });
+  });
+
+  it("rejects a different key on a used confirmation and isolates keys per user", async () => {
+    await addCartItem("D5", 1);
+    const previewBody = await previewCart();
+    const first = await place({
+      confirmationId: previewBody.confirmationId,
+      idempotencyKey: "key-a",
+    });
+    expect(first.statusCode).toBe(201);
+    const firstOrder = (first.json() as { order: OrderShape }).order;
+
+    const differentKey = await place({
+      confirmationId: previewBody.confirmationId,
+      idempotencyKey: "key-b",
+    });
+    expect(differentKey.statusCode).toBe(409);
+    expect(differentKey.json()).toEqual({
+      error: "confirmation already used",
+    });
+
+    const noKey = await place({
+      confirmationId: previewBody.confirmationId,
+    });
+    expect(noKey.statusCode).toBe(409);
+    expect(noKey.json()).toEqual({ error: "confirmation already used" });
+
+    const otherToken = await createUser("idempotency-other@example.com");
+    await addCartItem("D5", 1, otherToken);
+    const otherPreview = await previewCart(otherToken);
+    const other = await place(
+      {
+        confirmationId: otherPreview.confirmationId,
+        idempotencyKey: "key-a",
+      },
+      otherToken,
+    );
+    expect(other.statusCode).toBe(201);
+    const otherOrder = (other.json() as { order: OrderShape }).order;
+    expect(otherOrder.id).not.toBe(firstOrder.id);
+  });
+
+  it("rejects idempotency keys longer than 200 characters", async () => {
+    await addCartItem("D5", 1);
+    const previewBody = await previewCart();
+    const oversized = "k".repeat(201);
+
+    const fromBody = await place({
+      confirmationId: previewBody.confirmationId,
+      idempotencyKey: oversized,
+    });
+    expect(fromBody.statusCode).toBe(400);
+    expect(fromBody.json()).toEqual({
+      error: "idempotencyKey: must be at most 200 characters",
+    });
+
+    const fromHeader = await app.inject({
+      method: "POST",
+      url: ORDERS_PATH,
+      headers: {
+        ...headers(token),
+        "idempotency-key": oversized,
+      },
+      payload: { confirmationId: previewBody.confirmationId },
+    });
+    expect(fromHeader.statusCode).toBe(400);
+    expect(fromHeader.json()).toEqual({
+      error: "idempotencyKey: must be at most 200 characters",
+    });
   });
 });

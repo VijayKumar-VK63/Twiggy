@@ -14,8 +14,14 @@ import {
 import {
   GENIE_CHAT_PATH,
   GENIE_CHAT_STREAM_PATH,
+  GENIE_CONTEXT_PATH,
   GENIE_PATH,
 } from "../contract.js";
+import {
+  greetingFor,
+  MEAL_LABELS,
+  mealPeriodFor,
+} from "../genie/context.js";
 import type { Db } from "../db.js";
 import {
   GENIE_TIMEOUT_REPLY,
@@ -79,6 +85,8 @@ export type GenieRouteOptions = {
   rateLimiter?: RateLimiter;
   deterministicFallback?: boolean;
 };
+
+const GENIE_CHAT_BODY_LIMIT_BYTES = 64 * 1024;
 
 function parseAllergens(raw: string): string[] {
   try {
@@ -168,7 +176,11 @@ export function registerGenieRoutes(
     const chatPath = streamMode ? GENIE_CHAT_STREAM_PATH : GENIE_CHAT_PATH;
     app.post(
       chatPath,
-      { schema: genieChatSchema, attachValidation: true },
+      {
+        schema: genieChatSchema,
+        attachValidation: true,
+        bodyLimit: GENIE_CHAT_BODY_LIMIT_BYTES,
+      },
       async (request, reply) => {
       const authorization = request.headers.authorization;
       const user = authenticate(db, authorization);
@@ -428,12 +440,19 @@ export function registerGenieRoutes(
             order.total,
             ...order.items.flatMap((item) => [item.price, item.lineTotal]),
           ]);
+          const catalogNames = (
+            db
+              .prepare("SELECT name FROM restaurants UNION SELECT name FROM dishes")
+              .all() as Array<{ name: string }>
+          ).map((row) => row.name);
           const reply = checkReply(
             result.reply,
             cart,
             user.budget,
             (details, message) => app.log.warn(details, message),
             historyAmounts,
+            result.fallback ? undefined : result.grounding,
+            catalogNames,
           );
           if (body.conversationId) {
             appendConversationMessage(
@@ -545,4 +564,26 @@ export function registerGenieRoutes(
       },
     );
   }
+
+  app.get(GENIE_CONTEXT_PATH, async (request, reply) => {
+    const user = authenticate(db, request.headers.authorization);
+    if (!user) {
+      return reply.code(401).send({ error: "unauthorized" });
+    }
+    const now = clock();
+    const mealPeriod = mealPeriodFor(now);
+    const mealLabel = MEAL_LABELS[mealPeriod];
+    const greeting = greetingFor(now);
+    const dietLabel = user.diet === "nonveg" ? "non-veg" : user.diet;
+    return reply.header("Cache-Control", "no-store").send({
+      city: user.city,
+      diet: user.diet,
+      budget: user.budget,
+      mealPeriod,
+      mealLabel,
+      greeting,
+      prompt: `Find a ${dietLabel} ${mealLabel} under ₹${user.budget} in ${user.city}.`,
+      generatedAt: now.toISOString(),
+    });
+  });
 }

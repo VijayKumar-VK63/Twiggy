@@ -3,6 +3,7 @@ export const MCP_PATH = "/mcp";
 export const GENIE_PATH = "/genie";
 export const GENIE_CHAT_PATH = "/api/genie/chat";
 export const GENIE_CHAT_STREAM_PATH = "/api/genie/chat/stream";
+export const GENIE_CONTEXT_PATH = "/api/genie/context";
 export const GENIE_CONVERSATIONS_PATH = "/api/genie/conversations";
 export const SIGNUP_PATH = "/api/auth/signup";
 export const LOGIN_PATH = "/api/auth/login";
@@ -15,6 +16,8 @@ export const CART_ITEMS_PATH = "/api/cart/items";
 export const CART_ITEM_PATH_PREFIX = "/api/cart/items";
 export const ORDERS_PATH = "/api/orders";
 export const ORDER_PREVIEW_PATH = "/api/orders/preview";
+export const GROUPS_PATH = "/api/groups";
+export const GROUP_JOIN_PATH = "/api/groups/join";
 
 export const MCP_TOOL_NAMES = [
   "search_restaurants",

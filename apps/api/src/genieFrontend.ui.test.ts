@@ -497,7 +497,7 @@ function baseRestaurants(): StubRestaurant[] {
 }
 
 function createHarness(
-  options: { voice?: boolean; reducedMotion?: boolean } = {},
+  options: { voice?: boolean; reducedMotion?: boolean; speech?: boolean } = {},
 ) {
   const doc = new FakeDocument(htmlSource);
   const filtersForm = doc.getElementById("filters-form");
@@ -632,6 +632,18 @@ function createHarness(
     }
     if (url === "/api/auth/login" && method === "POST") {
       return response(200, { token: "login-token" });
+    }
+    if (url === "/api/genie/context" && method === "GET") {
+      return response(200, {
+        city: profile.city,
+        diet: profile.diet,
+        budget: profile.budget,
+        mealPeriod: "breakfast",
+        mealLabel: "breakfast",
+        greeting: "Good morning",
+        prompt: "Find a veg breakfast under ₹600 in Bengaluru.",
+        generatedAt: new Date(state.now).toISOString(),
+      });
     }
     if (url === "/api/orders" && method === "GET") {
       return response(200, state.orders);
@@ -864,6 +876,35 @@ function createHarness(
         cancelledAt: null,
       });
     }
+    if (url === "/api/orders/ord-live" && method === "GET") {
+      return response(200, {
+        id: "ord-live",
+        restaurantId: "r1",
+        restaurantName: "Green Leaf Kitchen",
+        items: [{ name: "Idli Bowl", quantity: 1, lineTotal: 120 }],
+        total: 120,
+        status: "PLACED",
+        placedAt: "2026-12-26T10:00:00.000Z",
+        etaMinutes: 42,
+        cancelledAt: null,
+      });
+    }
+    if (url === "/api/orders/ord-live/stream" && method === "GET") {
+      const base = {
+        id: "ord-live",
+        restaurantId: "r1",
+        restaurantName: "Green Leaf Kitchen",
+        items: [{ name: "Idli Bowl", quantity: 1, lineTotal: 120 }],
+        total: 120,
+        placedAt: "2026-12-26T10:00:00.000Z",
+        etaMinutes: 42,
+        cancelledAt: null,
+      };
+      return sseResponse([
+        { type: "snapshot", order: { ...base, status: "ACCEPTED" } },
+        { type: "status", order: { ...base, status: "DELIVERED" } },
+      ]);
+    }
     return response(404, { error: `unexpected request: ${method} ${url}` });
   };
 
@@ -904,6 +945,30 @@ function createHarness(
     }
   }
 
+  class FakeUtterance {
+    text: string;
+    lang = "";
+    rate = 1;
+
+    constructor(text: string) {
+      this.text = text;
+    }
+  }
+  const speechSynthesis = {
+    calls: [] as Array<{ text: string; lang: string; rate: number }>,
+    cancelled: 0,
+    speak(utterance: FakeUtterance) {
+      speechSynthesis.calls.push({
+        text: utterance.text,
+        lang: utterance.lang,
+        rate: utterance.rate,
+      });
+    },
+    cancel() {
+      speechSynthesis.cancelled += 1;
+    },
+  };
+
   const windowObject = {
     innerWidth: 1280,
     scrollTo() {},
@@ -924,6 +989,9 @@ function createHarness(
           query === "(prefers-reduced-motion: reduce)",
       };
     },
+    ...(options.speech
+      ? { speechSynthesis, SpeechSynthesisUtterance: FakeUtterance }
+      : {}),
   };
   const thisLocation = windowObject.location;
 
@@ -935,6 +1003,7 @@ function createHarness(
     fetch: fakeFetch,
     console,
     URLSearchParams,
+    AbortController,
     setTimeout(fn: () => void, delay: number) {
       const id = nextTimer;
       nextTimer += 1;
@@ -982,6 +1051,7 @@ function createHarness(
     findIn,
     runNextTimer,
     windowObject,
+    speechSynthesis,
   };
 }
 
@@ -1248,6 +1318,15 @@ describe("Twiggy Genie dark-plum frontend", () => {
     expect(byId("track-timeline").children[0].classList.contains("is-current")).toBe(true);
     expect(state.timerDelays).toContain(5000);
     expect(state.timers.size).toBe(1);
+    await waitFor(
+      () =>
+        state.requests.some(
+          (request) =>
+            request.method === "GET" &&
+            request.url === "/api/orders/ord-1/stream",
+        ),
+      "tracking stream fallback attempted",
+    );
 
     expect(runNextTimer()).toBe(true);
     await waitFor(
@@ -1631,6 +1710,96 @@ describe("Twiggy Genie dark-plum frontend", () => {
     expect(byId("restaurant-empty").hidden).toBe(true);
     expect(byId("restaurant-error").hidden).toBe(true);
     expect(byId("restaurant-grid").children.length).toBe(0);
+  });
+
+  it("loads meal context and reads assistant replies aloud when speech is supported", async () => {
+    const harness = createHarness({ speech: true });
+    const { byId, findIn, speechSynthesis } = harness;
+
+    await byId("start-demo").click();
+    await waitFor(
+      () =>
+        byId("genie-context").textContent ===
+        "Good morning. Find a veg breakfast under ₹600 in Bengaluru.",
+      "time-aware context loaded",
+    );
+    await waitFor(
+      () =>
+        findIn(
+          byId("restaurant-grid"),
+          (element) => element.textContent === "Green Leaf Kitchen",
+        ).length === 1,
+      "restaurants loaded",
+    );
+
+    byId("message-input").value = "Show my cart.";
+    await byId("chat-form").requestSubmit();
+    await waitFor(
+      () =>
+        findIn(
+          byId("messages"),
+          (element) =>
+            element.tagName === "BUTTON" &&
+            element.textContent === "Read aloud",
+        ).length >= 2,
+      "assistant speech control rendered",
+    );
+    const speechButtons = findIn(
+      byId("messages"),
+      (element) =>
+        element.tagName === "BUTTON" && element.textContent === "Read aloud",
+    );
+    await speechButtons[speechButtons.length - 1].click();
+    expect(speechSynthesis.cancelled).toBe(1);
+    expect(speechSynthesis.calls).toHaveLength(1);
+    expect(speechSynthesis.calls[0]).toMatchObject({
+      text: "I found a veg dish that fits your profile.",
+      lang: "en-IN",
+      rate: 1,
+    });
+  });
+
+  it("streams live order updates over SSE and stops polling when complete", async () => {
+    const harness = createHarness();
+    const { byId, doc, state } = harness;
+
+    await byId("start-demo").click();
+    await waitFor(
+      () => byId("auth-status").textContent === "Connected.",
+      "demo session connected",
+    );
+
+    const trackNav = doc
+      .querySelectorAll("[data-view-target]")
+      .find((button) => button.dataset.viewTarget === "track");
+    if (!trackNav) throw new Error("missing track nav");
+    await trackNav.click();
+    byId("track-order-id").value = "ord-live";
+    await byId("track-form").requestSubmit();
+    await waitFor(
+      () => byId("track-status-badge").textContent === "Delivered",
+      "live order status streamed",
+    );
+
+    expect(byId("track-restaurant").textContent).toBe("Green Leaf Kitchen");
+    expect(byId("track-timeline").children[4].classList.contains("is-current")).toBe(true);
+    expect(byId("track-status").textContent).toBe(
+      "Order status: Delivered. This order is complete.",
+    );
+    expect(state.timers.size).toBe(0);
+    expect(
+      state.requests.filter(
+        (request) =>
+          request.method === "GET" &&
+          request.url === "/api/orders/ord-live/stream",
+      ),
+    ).toHaveLength(1);
+    expect(
+      state.requests.filter(
+        (request) =>
+          request.method === "GET" && request.url === "/api/orders/ord-live",
+      ),
+    ).toHaveLength(1);
   });
 
   it("honors reduced motion and keeps cart focus inside the visible drawer", async () => {
