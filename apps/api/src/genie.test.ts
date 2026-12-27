@@ -521,7 +521,7 @@ describe("Genie web chat routes", () => {
     expect(script.body).toContain(
       "Your session has ended. Start a demo or sign in again.",
     );
-    expect(script.body.match(/showSessionEnded\(\);/g)).toHaveLength(4);
+    expect(script.body.match(/showSessionEnded\(\);/g)).toHaveLength(5);
     expect(script.body).not.toContain("innerHTML");
     expect(script.body).not.toContain("localStorage");
     expect(script.body).not.toContain("https://");
@@ -549,7 +549,7 @@ describe("Genie web chat routes", () => {
     });
   });
 
-  it("checks auth, then config, then validation", async () => {
+  it("checks auth and request validation before returning provider configuration errors", async () => {
     useApp([], {});
     if (!app) throw new Error("app not started");
 
@@ -561,11 +561,13 @@ describe("Genie web chat routes", () => {
     expect(noAuth.statusCode).toBe(401);
     expect(noAuth.json()).toEqual({ error: "unauthorized" });
 
-    const missingConfig = await chat("");
+    const missingConfig = await chat("valid request");
     expect(missingConfig.statusCode).toBe(503);
     expect(missingConfig.json()).toEqual({
       error: "genie unavailable: LLM_API_KEY is not set",
     });
+    const invalidWithoutConfig = await chat("");
+    expect(invalidWithoutConfig.statusCode).toBe(400);
 
     await app.close();
     const { app: validationApp, fake } = useApp([], TEST_ENV);

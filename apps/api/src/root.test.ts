@@ -37,4 +37,22 @@ describe("root and health routes", () => {
     expect(response.statusCode).toBe(200);
     expect(response.headers["content-type"]).toContain("text/html");
   });
+
+  it("serves direct application routes for browser refresh and deep links", async () => {
+    for (const path of [
+      "/login",
+      "/signup",
+      "/guest",
+      "/app/discover",
+      "/app/genie/conversation-123",
+      "/app/restaurants/restaurant-123",
+      "/app/cart",
+      "/app/orders/order-123",
+      "/app/profile",
+    ]) {
+      const response = await app.inject({ method: "GET", url: path });
+      expect(response.statusCode, path).toBe(200);
+      expect(response.headers["content-type"], path).toContain("text/html");
+    }
+  });
 });

@@ -3,7 +3,11 @@ import {
   haversineKm,
   localMinuteOfDay,
 } from "@twiggy/core";
-import { withSafeDescription, type Restaurant } from "@twiggy/data";
+import {
+  isUntrustedDescription,
+  withSafeDescription,
+  type Restaurant,
+} from "@twiggy/data";
 import type { FastifyInstance } from "fastify";
 import { authenticate, type UserRow } from "../auth.js";
 import {
@@ -99,7 +103,8 @@ function rowToRestaurant(row: RestaurantRow): Restaurant {
     isOpenFlag: row.is_open_flag !== 0,
     priceBand: row.price_band as 1 | 2 | 3,
     prepMinutes: row.prep_minutes,
-    untrustedText: row.untrusted_text !== 0,
+    untrustedText:
+      row.untrusted_text !== 0 || isUntrustedDescription(row.description),
   };
 }
 

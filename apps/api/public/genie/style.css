@@ -386,6 +386,102 @@ input::placeholder {
   min-width: 0;
 }
 
+.view[hidden] {
+  display: none !important;
+}
+
+.genie-panel[hidden] {
+  display: none !important;
+}
+
+.conversation-page,
+.cart-page {
+  max-width: 980px;
+  margin-inline: auto;
+}
+
+.conversation-search {
+  width: 100%;
+  min-height: 46px;
+  margin: 0 0 1rem;
+  padding: 0.75rem 1rem;
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.conversation-list {
+  display: grid;
+  gap: 0.65rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.conversation-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.3rem 1rem;
+  align-items: center;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+}
+
+.conversation-item.is-active {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 2px var(--plum-glow);
+}
+
+.conversation-open {
+  overflow: hidden;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-weight: 750;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conversation-meta {
+  grid-column: 1;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.conversation-actions {
+  display: flex;
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  gap: 0.45rem;
+}
+
+.danger-text {
+  color: var(--danger);
+}
+
+.nav-cart-count {
+  display: inline-grid;
+  min-width: 1.25rem;
+  height: 1.25rem;
+  place-items: center;
+  border-radius: 99px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 0.72rem;
+}
+
+.cart-page-summary {
+  display: flex;
+  justify-content: space-between;
+  margin: 1.25rem 0;
+  padding: 1rem 0;
+  border-block: 1px solid var(--line);
+  font-size: 1.2rem;
+}
+
 .view {
   animation: rise-in 220ms ease-out;
 }
@@ -2042,14 +2138,19 @@ textarea:focus {
     max-height: none;
   }
 
+  .genie-panel[hidden] {
+    display: none !important;
+  }
+
   body[data-view="discover"] .genie-panel,
+  body[data-view="cart"] .genie-panel,
   body[data-view="track"] .genie-panel,
   body[data-view="profile"] .genie-panel {
     display: none;
   }
 
   body[data-view="genie"] .content-views {
-    display: none;
+    display: block;
   }
 
   .desktop-nav {
@@ -2063,7 +2164,7 @@ textarea:focus {
     left: 0;
     z-index: 40;
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(5, 1fr);
     padding: 0.4rem 0.5rem calc(0.4rem + env(safe-area-inset-bottom));
     border-top: 1px solid var(--line);
     background: rgba(20, 7, 23, 0.96);

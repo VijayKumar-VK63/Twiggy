@@ -564,6 +564,7 @@ function createHarness(
     forceHighValue: false,
     forceOverBudget: false,
     evalTokens: 0,
+    conversations: [] as Array<{ id: string; title: string; messages: Array<{ role: string; content: string; metadata?: Record<string, unknown> }> }>,
     timers: new Map<number, { fn: () => void; delay: number }>(),
     timerDelays: [] as number[],
     recognitions: [] as FakeRecognition[],
@@ -634,6 +635,38 @@ function createHarness(
     }
     if (url === "/api/orders" && method === "GET") {
       return response(200, state.orders);
+    }
+    if (url === "/api/genie/conversations" && method === "POST") {
+      const conversation = { id: `conversation-${state.conversations.length + 1}`, title: "New conversation", messages: [] as Array<{ role: string; content: string; metadata?: Record<string, unknown> }> };
+      state.conversations.unshift(conversation);
+      return response(201, { conversation: { ...conversation, updatedAt: new Date(state.now).toISOString(), createdAt: new Date(state.now).toISOString(), messageCount: 0 } });
+    }
+    if (url.startsWith("/api/genie/conversations") && method === "GET") {
+      const match = /^\/api\/genie\/conversations\/([^/?]+)$/.exec(url);
+      if (match) {
+        const conversation = state.conversations.find((item) => item.id === decodeURIComponent(match[1]));
+        return conversation
+          ? response(200, {
+              conversation: { id: conversation.id, title: conversation.title, createdAt: new Date(state.now).toISOString(), updatedAt: new Date(state.now).toISOString(), messageCount: conversation.messages.length },
+              messages: conversation.messages.map((item, index) => ({ id: `${conversation.id}-${index}`, role: item.role, content: item.content, metadata: item.metadata ?? {}, createdAt: new Date(state.now + index).toISOString() })),
+            })
+          : response(404, { error: "conversation not found" });
+      }
+      return response(200, {
+        conversations: state.conversations.map((item) => ({ id: item.id, title: item.title, createdAt: new Date(state.now).toISOString(), updatedAt: new Date(state.now).toISOString(), messageCount: item.messages.length })),
+      });
+    }
+    if (url.startsWith("/api/genie/conversations/") && method === "PATCH") {
+      const id = decodeURIComponent(url.slice("/api/genie/conversations/".length));
+      const conversation = state.conversations.find((item) => item.id === id);
+      if (!conversation) return response(404, { error: "conversation not found" });
+      conversation.title = (parsed as { title: string }).title;
+      return response(200, { conversation });
+    }
+    if (url.startsWith("/api/genie/conversations/") && method === "DELETE") {
+      const id = decodeURIComponent(url.slice("/api/genie/conversations/".length));
+      state.conversations = state.conversations.filter((item) => item.id !== id);
+      return response(204, null);
     }
     if (url === "/api/orders/preview" && method === "POST") {
       const payload = cartPayload();
@@ -773,10 +806,19 @@ function createHarness(
       });
     }
     if (url === "/api/genie/chat/stream" && method === "POST") {
+      const body = parsed as { conversationId?: string; message?: string };
       if (state.chatMode === "unauthorized") {
         return response(401, { error: "session ended" });
       }
       const reply = "I found a veg dish that fits your profile.";
+      const conversation = state.conversations.find((item) => item.id === body.conversationId);
+      if (conversation) {
+        if (typeof body.message === "string") {
+          conversation.messages.push({ role: "user", content: body.message });
+          if (conversation.title === "New conversation") conversation.title = body.message.slice(0, 56);
+        }
+        conversation.messages.push({ role: "assistant", content: reply, metadata: { toolCalls: [{ name: "search_restaurants", status: 200 }] } });
+      }
       return sseResponse([
         { type: "start" },
         {
@@ -865,6 +907,16 @@ function createHarness(
   const windowObject = {
     innerWidth: 1280,
     scrollTo() {},
+    location: { pathname: "/" },
+    history: {
+      pushState(_state: unknown, _title: string, path: string) {
+        thisLocation.pathname = path;
+      },
+      replaceState(_state: unknown, _title: string, path: string) {
+        thisLocation.pathname = path;
+      },
+    },
+    addEventListener() {},
     matchMedia(query: string) {
       return {
         matches:
@@ -873,6 +925,7 @@ function createHarness(
       };
     },
   };
+  const thisLocation = windowObject.location;
 
   const context = createContext({
     document: doc,
@@ -969,7 +1022,7 @@ describe("Twiggy Genie dark-plum frontend", () => {
     expect(appSource).not.toContain("localStorage");
     expect(appSource).not.toContain("http://");
     expect(appSource).not.toContain("https://");
-    expect((appSource.match(/showSessionEnded\(\);/g) ?? []).length).toBe(4);
+    expect((appSource.match(/showSessionEnded\(\);/g) ?? []).length).toBe(5);
     expect(htmlSource).toContain('id="login-button"');
     expect(htmlSource).toContain('id="signup-button"');
     expect(htmlSource).toContain('id="history-list"');
@@ -1011,7 +1064,7 @@ describe("Twiggy Genie dark-plum frontend", () => {
     expect(state.recognitions[0].started).toBe(true);
     expect(byId("chat-status").textContent).toBe("Listening...");
     state.recognitions[0].onresult?.({
-      results: [[{ transcript: "Find a veg dish under 300 rupees" }]],
+      results: Object.assign([[{ transcript: "Find a veg dish under 300 rupees" }]], { 0: Object.assign([{ transcript: "Find a veg dish under 300 rupees" }], { isFinal: true }) }),
     });
     expect(byId("message-input").value).toBe("Find a veg dish under 300 rupees");
     expect(byId("chat-status").textContent).toBe(
@@ -1112,6 +1165,7 @@ describe("Twiggy Genie dark-plum frontend", () => {
       (request) => request.method === "PUT" && request.url === "/api/profile",
     );
     expect(putProfile?.body).toEqual({
+      address: "Demo address",
       diet: "jain",
       city: "Pune",
       budget: 800,
@@ -1154,12 +1208,25 @@ describe("Twiggy Genie dark-plum frontend", () => {
     );
     expect(chatCall?.body).toEqual({
       message: "Find a veg dish under 300 rupees",
+      conversationId: "conversation-1",
       history: [],
     });
     expect(state.requests.some((request) => request.url === "/api/orders")).toBe(true);
     expect(byId("history-list").children[0]?.textContent).toContain(
       "No orders yet",
     );
+
+    const genieNav = doc
+      .querySelectorAll("[data-view-target]")
+      .find((button) => button.dataset.viewTarget === "genie");
+    if (!genieNav) throw new Error("missing Genie nav");
+    await genieNav.click();
+    expect(doc.body.dataset.view).toBe("genie");
+    await waitFor(() => byId("conversation-list").children.length === 1, "saved conversation rendered");
+    const savedConversation = findIn(byId("conversation-list"), (el) => el.tagName === "BUTTON" && el.textContent === "Find a veg dish under 300 rupees")[0];
+    if (!savedConversation) throw new Error("missing saved conversation button");
+    await savedConversation.click();
+    await waitFor(() => byId("messages").children.length === 2, "conversation history reopened");
 
     const trackNav = doc
       .querySelectorAll("[data-view-target]")

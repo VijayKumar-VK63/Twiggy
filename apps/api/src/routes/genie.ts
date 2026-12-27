@@ -7,6 +7,11 @@ import { authenticate } from "../auth.js";
 import { CITY_CENTRES, type City } from "../cities.js";
 import { listCartLines, toCartResponse } from "../cart.js";
 import {
+  appendConversationMessage,
+  conversationHistory,
+  getConversation,
+} from "../conversations.js";
+import {
   GENIE_CHAT_PATH,
   GENIE_CHAT_STREAM_PATH,
   GENIE_PATH,
@@ -36,6 +41,7 @@ import { formatValidationError } from "../validation.js";
 
 type GenieChatBody = {
   message: string;
+  conversationId?: string;
   history?: Array<{ role: string; content: string }>;
 };
 
@@ -46,6 +52,7 @@ const genieChatSchema = {
     required: ["message"],
     properties: {
       message: { type: "string", minLength: 1, maxLength: 2000 },
+        conversationId: { type: "string", minLength: 1, maxLength: 64 },
       history: {
         type: "array",
         maxItems: 20,
@@ -145,6 +152,17 @@ export function registerGenieRoutes(
   app.get(`${GENIE_PATH}/style.css`, async (_request, reply) =>
     sendGenieFile(reply, "style.css", "text/css; charset=utf-8"),
   );
+  app.get("/app", async (_request, reply) =>
+    reply.code(302).header("Location", "/app/discover").send(),
+  );
+  app.get("/app/*", async (_request, reply) =>
+    sendGenieFile(reply, "index.html", "text/html; charset=utf-8"),
+  );
+  for (const path of ["/login", "/signup", "/guest", "/about"]) {
+    app.get(path, async (_request, reply) =>
+      sendGenieFile(reply, "index.html", "text/html; charset=utf-8"),
+    );
+  }
 
   for (const streamMode of [false, true] as const) {
     const chatPath = streamMode ? GENIE_CHAT_STREAM_PATH : GENIE_CHAT_PATH;
@@ -161,6 +179,38 @@ export function registerGenieRoutes(
       const turnStartedAt = clock().getTime();
       const config = readGenieConfig(options.env);
       if (!config) {
+        if (request.validationError) {
+          return reply
+            .code(400)
+            .send({ error: formatValidationError(request.validationError) });
+        }
+        if (!request.validationError) {
+          const body = request.body as GenieChatBody;
+          if (body.conversationId && typeof body.message === "string") {
+            const conversation = getConversation(db, user.id, body.conversationId);
+            if (!conversation) {
+              return reply.code(404).send({ error: "conversation not found" });
+            }
+            appendConversationMessage(
+              db,
+              user.id,
+              body.conversationId,
+              "user",
+              body.message,
+              {},
+              clock(),
+            );
+            appendConversationMessage(
+              db,
+              user.id,
+              body.conversationId,
+              "assistant",
+              "Genie is temporarily unavailable because no language model is configured. Your message is saved; please try again later.",
+              { error: true, reason: "provider_unconfigured" },
+              clock(),
+            );
+          }
+        }
         return reply
           .code(503)
           .send({ error: "genie unavailable: LLM_API_KEY is not set" });
@@ -217,7 +267,16 @@ export function registerGenieRoutes(
       }
 
       const body = request.body as GenieChatBody;
-      const history: GenieHistoryMessage[] = (body.history ?? [])
+      const conversation = body.conversationId
+        ? getConversation(db, user.id, body.conversationId)
+        : null;
+      if (body.conversationId && !conversation) {
+        return reply.code(404).send({ error: "conversation not found" });
+      }
+      const historySource = body.conversationId
+        ? conversationHistory(db, user.id, body.conversationId)
+        : body.history ?? [];
+      const history: GenieHistoryMessage[] = historySource
         .filter(
           (entry): entry is GenieHistoryMessage =>
             entry.role === "user" || entry.role === "assistant",
@@ -230,6 +289,23 @@ export function registerGenieRoutes(
         return reply
           .code(409)
           .send({ error: "a turn is already running; wait for the reply" });
+      }
+
+      if (body.conversationId) {
+        try {
+          appendConversationMessage(
+            db,
+            user.id,
+            body.conversationId,
+            "user",
+            body.message,
+            {},
+            clock(),
+          );
+        } catch (error) {
+          releaseTurn();
+          throw error;
+        }
       }
 
       const baseLlm =
@@ -359,6 +435,23 @@ export function registerGenieRoutes(
             (details, message) => app.log.warn(details, message),
             historyAmounts,
           );
+          if (body.conversationId) {
+            appendConversationMessage(
+              db,
+              user.id,
+              body.conversationId,
+              "assistant",
+              reply,
+              {
+                toolCalls: result.toolCalls.map((trace) => ({
+                  name: trace.name,
+                  status: trace.status,
+                })),
+                ...(result.fallback ? { fallback: true } : {}),
+              },
+              clock(),
+            );
+          }
           logTurn(result.reply === GENIE_TIMEOUT_REPLY ? "timeout" : "ok", {
             rounds: llmRounds,
             tools: result.toolCalls.map((trace) => ({
@@ -391,6 +484,17 @@ export function registerGenieRoutes(
         try {
           return await executeTurn();
         } catch {
+          if (body.conversationId) {
+            appendConversationMessage(
+              db,
+              user.id,
+              body.conversationId,
+              "assistant",
+              "I couldn't complete that request. Your cart has not been confirmed; please try again.",
+              { error: true },
+              clock(),
+            );
+          }
           return reply.code(502).send({ error: "genie model unavailable" });
         }
       }
@@ -411,6 +515,17 @@ export function registerGenieRoutes(
             stream.end();
           }
         } catch {
+          if (body.conversationId) {
+            appendConversationMessage(
+              db,
+              user.id,
+              body.conversationId,
+              "assistant",
+              "I couldn't complete that request. Your cart has not been confirmed; please try again.",
+              { error: true },
+              clock(),
+            );
+          }
           writeSse(stream, {
             type: "error",
             error: "genie model unavailable",

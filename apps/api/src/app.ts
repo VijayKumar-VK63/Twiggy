@@ -5,6 +5,7 @@ import type { Db } from "./db.js";
 import { createRateLimiter, RATE_LIMITS } from "./rateLimit.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerCartRoutes } from "./routes/cart.js";
+import { registerConversationRoutes } from "./routes/conversations.js";
 import { registerEvalTokenRoute } from "./routes/evalToken.js";
 import {
   registerGenieRoutes,
@@ -66,6 +67,7 @@ export function buildApp(
   registerCartRoutes(app, db, clock);
   registerOrderRoutes(app, db, clock);
   registerMcpRoutes(app, db);
+  registerConversationRoutes(app, db, clock);
   registerGenieRoutes(app, db, {
     ...(options.genie ?? {}),
     clock: options.genie?.clock ?? clock,

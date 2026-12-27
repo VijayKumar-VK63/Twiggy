@@ -67,7 +67,7 @@ Quick start: run `npm install`, run `npm run dev:api`, and open `http://localhos
 
 | Area | Status | Evidence or blocker |
 | --- | --- | --- |
-| Local implementation, tests, and frontend | Done | 310 tests pass; full frontend script, provider contract, MCP conformance, and controlled-clock scenario verified locally |
+| Local implementation, tests, and frontend | Done | 320 tests pass; saved conversation ownership/history, route deep links, catalog-injection regression, full frontend script, MCP conformance, and controlled-clock scenario verified locally |
 | Hosted provider readiness | Blocked | No Render/provider access; production chat returned 502 `genie model unavailable`; current quota and credentials cannot be verified |
 | Production Phase 0 scenario | Blocked | Older deployed process fails chat; local actual-entrypoint controlled-clock scenario passes |
 | Official 40-intent evaluation | Blocked | Only an unconfirmed candidate archive is available; no authoritative checksum or expected-outcome mapping. A deterministic raw-intent harness validation is 39/40 (harness validation only, not official model quality) |
@@ -77,14 +77,14 @@ Quick start: run `npm install`, run `npm run dev:api`, and open `http://localhos
 
 Requires Node 22 or newer. Run `npm install`, `npm test`, and `npm run dev:api`. The API listens on port 3000, and `GET /health` returns `{"ok":true}`.
 
-Database schema changes are applied automatically at startup through versioned SQLite migrations (`schema_migrations`), including the `tokens.expires_at` column and query indexes. Existing databases upgrade in place and keep their users, carts, and orders.
+Database schema changes are applied automatically at startup through versioned SQLite migrations (`schema_migrations`), including the `tokens.expires_at` column, query indexes, legacy token cleanup, and user-owned Genie conversation/message tables. Existing databases upgrade in place and retain users, carts, orders, and active data.
 Search and menus need the dataset in packages/data/fixtures/ locally. CI runs without it, so those data checks are skipped.
 
 ## Frontend
 
 Open `http://localhost:3000/genie` after starting the API. The responsive dark-plum, orange, and cream interface is vanilla HTML, CSS, and JavaScript under `apps/api/public/genie/` with no framework, CDN, or extra dependency. It includes email/password signup and login, logout, city and text search, cuisine chips, price/rating/ETA/open filters, client-side diet filtering derived from real menus, restaurant cards, a menu with guardrail-blocked reasons, a cart drawer with direct preview and confirmation, streaming Genie chat with tool traces and optional browser voice input, profile editing, order history, and a five-second order-tracking view. Tokens stay in `sessionStorage`; all server-derived text is rendered with `textContent`.
 
-The UI has explicit loading, empty, error, retry, and session-ended states, keyboard focus styles, a skip link, mobile navigation, and reduced-motion support. Script-driven scrolling switches to instant movement under `prefers-reduced-motion: reduce`; opening the cart moves focus into the visible drawer and closing it restores focus to the cart button. A missing optional DOM falls back to the previous minimal page behavior so the legacy frontend test still passes. No fixture data, prices, ratings, ETAs, coupons, or delivery fees are invented in the browser.
+The browser app supports direct public/auth entry paths and application destinations for discovery, restaurant details, Genie conversations, cart, orders, and profile/settings. The shared vanilla-JS shell uses browser history and protects `/app/*` views behind a validated bearer session; backend API authorization remains authoritative. The cart page and chat refer to the same server cart. Genie threads can be created, searched by title, reopened, renamed, and deleted; conversation messages and tool name/status metadata persist in SQLite and are ownership-checked. Voice uses browser speech recognition where supported, presents an editable transcript, and never places an order without the normal preview and confirmation flow. These routes are views in the existing SPA, not separate framework-rendered pages. The UI has explicit loading, empty, error, retry, and session-ended states, keyboard focus styles, a skip link, mobile navigation, and reduced-motion support. No fixture data, prices, ratings, ETAs, coupons, or delivery fees are invented in the browser.
 
 ## Environment variables
 
@@ -103,7 +103,7 @@ Production provider setup is configuration-driven: set `LLM_PROVIDER=gemini` wit
 
 ## Tests
 
-- `npm test` runs every workspace's test suite. Verified on 27 Dec with fixtures present: 310 passing (223 API, 32 core, 20 data, 35 evals).
+- `npm test` runs every workspace's test suite. Verified on 27 Dec with fixtures present: 320 passing (233 API, 32 core, 20 data, 35 evals).
 - `apps/api/src/genieFrontend.test.ts` preserves the legacy small-page contract; `apps/api/src/genieFrontend.ui.test.ts` runs the full frontend script in a VM with a DOM harness covering discovery, menu guardrails, cart and drawer focus, direct cart preview/confirm with high-value and budget acknowledgements, loading/empty/error/retry states, 60-second menu-cache expiry, 401 session clearing, chat, profile editing, tracking/polling cleanup, voice input, menu-derived diet filters, and reduced-motion scrolling.
 - The data integration tests need the dataset in `packages/data/fixtures/`, which is not committed. Without it, six integration tests are skipped with a warning. This is expected on CI.
 - Set `TWIGGY_REQUIRE_FIXTURES=1` before `npm test` to make a missing dataset fail instead.
@@ -212,7 +212,7 @@ The official 40-intent dataset has not been confirmed. A candidate archive from 
 - On a yes turn with a live preview, the agent forces `place_order` as the named tool choice with the remembered `confirmationId`. A provider 400 on that named tool choice stops the turn and is not failed over, including to auto; no order is placed.
 - Genie places an order only on a whole-message plain confirmation; extra instructions do not place an order. See [Genie web agent](docs/API.md#genie-web-agent).
 - On a plain yes with a live preview, the server issues `place_order` itself using the stored `confirmationId` if the model does not; the model cannot choose a different one. See [Genie web agent](docs/API.md#genie-web-agent).
-- Chat history is client-supplied and limited to the last 20 messages; the server does not persist conversations or traces. It logs one structured `genie_turn` info line per completed turn without message text, tokens, keys, or tool arguments.
+- Conversations created through the saved-chat UI are persisted, user-owned, and include messages plus bounded tool name/status metadata. Legacy API chat calls that omit `conversationId` still use client-supplied history limited to the last 20 messages and are not persisted. It logs one structured `genie_turn` info line per completed turn without message text, tokens, keys, or tool arguments.
 - The agent makes at most six model calls per turn. `/api/genie/chat/stream` streams tool events and the final guarded reply as SSE deltas after the reply is complete; it does not stream model tokens live. A long tool chain still stops with the retry message instead of continuing indefinitely.
 - Deterministic Genie supports follow-up cart changes (swap/replace, add more, remove), making a cart Jain-friendly, keeping the same restaurant for a cheaper or different safe dish, last-order questions, reordering, and explicit profile-memory commands (`remember`, `from now on`, `update my ...`). Free-form conversation outside these patterns still goes to the configured model; simple Hinglish handling and live streaming order-tracking events are not implemented.
 - Eval results come from one run against a live model. Model output varies, so repeated runs will differ.

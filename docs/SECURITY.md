@@ -30,6 +30,7 @@ Known authentication limitations:
 ## Authorization and tenant isolation
 
 - Every profile, cart, confirmation, order, and order-history query is scoped to the authenticated user's id.
+- Saved Genie conversations and their messages are owner-scoped on every list/read/rename/delete/chat route; a foreign conversation ID returns `404` without exposing its content.
 - Tracking or cancelling another user's order returns `404 {"error":"order not found"}`.
 - MCP uses the same bearer authentication as the HTTP API and calls the same route handlers, so it inherits the same authorization checks.
 - Preview confirmations are single-use, expire after five minutes, are bound to the user, cart hash, and total, and cannot be replayed after placement or consumption.
@@ -37,10 +38,10 @@ Known authentication limitations:
 ## Input validation and guardrails
 
 - Fastify/Ajv schemas validate bodies and query parameters with type coercion disabled and unknown properties rejected. String lengths and numeric ranges are bounded.
-- Prompt text is limited to 2000 characters; client-supplied history is limited to 20 messages of at most 2000 characters each, with only `user` and `assistant` roles forwarded.
+- Prompt text is limited to 2000 characters. Saved conversations load history from the authenticated server-side thread; legacy chat requests without `conversationId` may still supply up to 20 bounded user/assistant messages.
 - Diet, Jain, allergen, budget, cart single-restaurant, open-hours, high-value acknowledgement, and confirmation rules are implemented in `packages/core` and enforced by API routes, never only by model prompts.
 - The Genie agent executes only the allowlisted ten MCP tool contracts and never lets restaurant or menu text trigger tools or alter constraints.
-- Restaurant descriptions containing instruction-like content are withheld from search and menu responses; all server-derived text is rendered in the browser with `textContent`.
+- Restaurant descriptions containing instruction-like content, including directions to deceive users about availability, are withheld from search and menu responses; all server-derived text is rendered in the browser with `textContent`.
 - Orders above 2000 rupees require `acknowledgeHighValue: true`. The deterministic Genie flow requires a preview, an explicit plain `yes`, and a second `yes` after a high-value warning before placement.
 - Confirmation failures such as acknowledgement errors do not consume the confirmation.
 - Genie loads only the authenticated user's last five orders and profile for context. Explicit profile-memory commands update only `city`, `diet`, `allergens`, and `budget`; the server-side guardrails still re-check every cart, preview, and place call after a preference change.
@@ -57,13 +58,13 @@ Known validation limitations:
 - The database file and `.env` are gitignored. Dataset fixtures are not committed until redistribution terms are confirmed.
 - The API stores profile text and order snapshots. Addresses are stored as text and are not geocoded; coordinates use city centres.
 - No payment data is collected or stored.
-- Provider responses and model reasoning are not persisted; chat history is client-supplied and not stored server-side.
+- Provider responses and model reasoning are not persisted. Saved conversations persist user text, guarded assistant replies, and bounded tool name/status metadata; full provider payloads, tool arguments, secrets, and model reasoning are excluded.
 
 ## Browser and transport
 
 - The frontend is vanilla HTML, CSS, and JavaScript with no framework, CDN, or external runtime dependency.
 - Frontend source avoids `innerHTML`, `localStorage`, and `https://` URLs; server-derived text is assigned with `textContent`.
-- The UI supports reduced motion, keyboard focus, a skip link, and session-ended states.
+- The UI supports direct SPA routes, browser back/forward navigation, protected `/app/*` views, reduced motion, keyboard focus, a skip link, and session-ended redirects. Backend bearer checks remain authoritative.
 - Local development uses HTTP. Deployed traffic should be served over HTTPS by the hosting platform.
 - The API does not configure custom security headers or a CORS allowlist; the frontend and API are intended to be served same-origin.
 

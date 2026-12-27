@@ -37,6 +37,8 @@
         </a>
 
         <div class="header-actions">
+          <button id="nav-login" class="text-button" type="button">Sign in</button>
+          <button id="nav-signup" class="button secondary" type="button">Create account</button>
           <label class="sr-only" for="city-select">Discovery city</label>
           <select id="city-select" class="city-select" aria-label="Discovery city">
             <option value="Bengaluru">Bengaluru</option>
@@ -94,7 +96,8 @@
       <nav class="desktop-nav" aria-label="Primary navigation">
         <button class="nav-item is-active" type="button" data-view-target="discover">Discover</button>
         <button class="nav-item" type="button" data-view-target="genie">Genie</button>
-        <button class="nav-item" type="button" data-view-target="track">Track order</button>
+        <button class="nav-item" type="button" data-view-target="cart">Cart <span class="nav-cart-count" data-cart-count>0</span></button>
+        <button class="nav-item" type="button" data-view-target="track">Orders</button>
         <button class="nav-item" type="button" data-view-target="profile">Profile</button>
       </nav>
     </header>
@@ -322,6 +325,41 @@
           </section>
         </section>
 
+        <section id="view-genie" class="view genie-page" data-view-panel="genie" aria-labelledby="genie-page-title" hidden>
+          <div class="view-card conversation-page">
+            <div class="section-heading">
+              <div>
+                <p class="eyebrow">Your food companion</p>
+                <h1 id="genie-page-title">Genie conversations</h1>
+              </div>
+              <button id="new-conversation" class="button primary" type="button">New chat</button>
+            </div>
+            <p id="conversation-status" class="status" role="status">Your saved chats will appear here.</p>
+            <label class="sr-only" for="conversation-search">Search conversations</label>
+            <input id="conversation-search" class="conversation-search" type="search" placeholder="Search your conversations" maxlength="80" />
+            <ul id="conversation-list" class="conversation-list" aria-label="Saved conversations"></ul>
+            <p id="conversation-empty" class="empty" hidden>No saved conversations yet. Start a chat with Genie.</p>
+          </div>
+        </section>
+
+        <section id="view-cart" class="view" data-view-panel="cart" aria-labelledby="cart-page-title" hidden>
+          <div class="view-card cart-page">
+            <p class="eyebrow">One synchronized basket</p>
+            <h1 id="cart-page-title">Your cart</h1>
+            <p id="cart-page-status" class="status" role="status">Connect to view your cart.</p>
+            <div class="cart-page-summary">
+              <strong id="cart-page-count">0 items</strong>
+              <strong id="cart-page-total">₹0</strong>
+            </div>
+            <p class="view-description">Cart contents and prices are loaded from your account's authoritative backend cart.</p>
+            <div class="form-actions">
+              <button id="cart-page-open" class="button primary" type="button">Review and checkout</button>
+              <button id="cart-page-genie" class="button secondary" type="button">Ask Genie</button>
+              <button id="cart-page-discover" class="button subtle" type="button">Continue discovering</button>
+            </div>
+          </div>
+        </section>
+
         <section id="view-track" class="view" data-view-panel="track" aria-labelledby="track-title" hidden>
           <div class="view-card">
             <p class="eyebrow">Order updates</p>
@@ -405,6 +443,10 @@
             </div>
 
             <form id="profile-form" class="profile-form" hidden>
+              <div class="form-row">
+                <label for="profile-address-input">Delivery address</label>
+                <input id="profile-address-input" name="address" type="text" autocomplete="street-address" minlength="5" maxlength="200" placeholder="House, street, area" />
+              </div>
               <div class="form-row">
                 <label for="profile-diet-select">Diet</label>
                 <select id="profile-diet-select" name="diet">
@@ -567,7 +609,8 @@
     <nav class="mobile-nav" aria-label="Mobile navigation">
       <button class="mobile-nav-item is-active" type="button" data-view-target="discover">Discover</button>
       <button class="mobile-nav-item" type="button" data-view-target="genie">Genie</button>
-      <button class="mobile-nav-item" type="button" data-view-target="track">Track</button>
+      <button class="mobile-nav-item" type="button" data-view-target="cart">Cart</button>
+      <button class="mobile-nav-item" type="button" data-view-target="track">Orders</button>
       <button class="mobile-nav-item" type="button" data-view-target="profile">Profile</button>
     </nav>
 

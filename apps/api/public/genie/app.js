@@ -182,6 +182,7 @@ const elements = {
   menuDishes: document.getElementById("menu-dishes"),
   profileViewStatus: document.getElementById("profile-view-status"),
   profileForm: document.getElementById("profile-form"),
+  profileAddressInput: document.getElementById("profile-address-input"),
   profileDietSelect: document.getElementById("profile-diet-select"),
   profileCitySelect: document.getElementById("profile-city-select"),
   profileBudgetInput: document.getElementById("profile-budget-input"),
@@ -214,6 +215,19 @@ const elements = {
   chatRetry: document.getElementById("chat-retry"),
   micButton: document.getElementById("mic-button"),
   globalStatus: document.getElementById("global-status"),
+  conversationStatus: document.getElementById("conversation-status"),
+  conversationSearch: document.getElementById("conversation-search"),
+  conversationList: document.getElementById("conversation-list"),
+  conversationEmpty: document.getElementById("conversation-empty"),
+  newConversation: document.getElementById("new-conversation"),
+  cartPageStatus: document.getElementById("cart-page-status"),
+  cartPageCount: document.getElementById("cart-page-count"),
+  cartPageTotal: document.getElementById("cart-page-total"),
+  cartPageOpen: document.getElementById("cart-page-open"),
+  cartPageGenie: document.getElementById("cart-page-genie"),
+  cartPageDiscover: document.getElementById("cart-page-discover"),
+  navLogin: document.getElementById("nav-login"),
+  navSignup: document.getElementById("nav-signup"),
 };
 
 const hasFullUi = Boolean(
@@ -227,6 +241,12 @@ let currentToken = "";
 let connected = false;
 let busy = false;
 let history = [];
+let activeConversationId = "";
+let conversations = [];
+let restaurantById = new Map();
+let conversationRequestId = 0;
+let conversationSearchTimer = null;
+let intentionalVoiceStop = false;
 let currentProfile = null;
 let currentCart = { restaurantId: null, items: [], total: 0 };
 let cartItemCount = 0;
@@ -469,6 +489,8 @@ function syncControls() {
   elements.startDemo.hidden = connected;
   elements.tokenForm.hidden = connected;
   elements.profileCard.hidden = !connected;
+  if (elements.navLogin) elements.navLogin.hidden = connected;
+  if (elements.navSignup) elements.navSignup.hidden = connected;
   elements.messageInput.disabled = !connected || busy;
   elements.sendButton.disabled = !connected || busy;
 
@@ -531,6 +553,19 @@ function resetMessages() {
   elements.messages.replaceChildren();
 }
 
+function renderStoredMessages(messages) {
+  resetMessages();
+  for (const message of messages) {
+    if (
+      message &&
+      (message.role === "user" || message.role === "assistant") &&
+      typeof message.content === "string"
+    ) {
+      appendMessage(message.role, message.content);
+    }
+  }
+}
+
 function appendMessage(role, text) {
   const article = document.createElement("article");
   article.className = `message message-${role}`;
@@ -552,6 +587,88 @@ function appendMessage(role, text) {
 
   elements.messages.append(article);
   elements.messages.scrollTop = elements.messages.scrollHeight;
+}
+
+function navigationPath(view) {
+  if (view === "discover") return "/app/discover";
+  if (view === "genie") return activeConversationId
+    ? `/app/genie/${encodeURIComponent(activeConversationId)}`
+    : "/app/genie";
+  if (view === "cart") return "/app/cart";
+  if (view === "track") return "/app/orders";
+  if (view === "profile") return "/app/profile";
+  return "/app/discover";
+}
+
+function viewForPath(pathname) {
+  if (pathname === "/" || pathname === "/app" || pathname === "/app/discover" || pathname.startsWith("/app/restaurants")) return "discover";
+  if (pathname === "/app/genie" || pathname.startsWith("/app/genie/")) return "genie";
+  if (pathname === "/app/cart") return "cart";
+  if (pathname === "/app/orders" || pathname.startsWith("/app/orders/")) return "track";
+  if (pathname === "/app/profile" || pathname === "/app/settings" || pathname === "/app/addresses") return "profile";
+  return "discover";
+}
+
+function navigateTo(view, replace = false) {
+  const path = navigationPath(view);
+  if (window.location && window.history && window.location.pathname !== path) {
+    window.history[replace ? "replaceState" : "pushState"]({}, "", path);
+  }
+  setView(view, false);
+}
+
+function openPublicAuth(mode) {
+  const path = mode === "signup" ? "/signup" : "/login";
+  if (window.history && window.location?.pathname !== path) {
+    window.history.pushState({}, "", path);
+  }
+  if (elements.connectionCard?.scrollIntoView) {
+    elements.connectionCard.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
+  }
+  if (mode === "signup") {
+    elements.authPassword?.setAttribute("autocomplete", "new-password");
+    setAuthStatus("Create your account to save your profile, cart, and order history.");
+  } else {
+    elements.authPassword?.setAttribute("autocomplete", "current-password");
+    setAuthStatus("Sign in to restore your profile, cart, saved chats, and orders.");
+  }
+  elements.authEmail?.focus();
+}
+
+function syncBrowserRoute() {
+  const pathname = window.location?.pathname ?? "/";
+  const protectedPath = pathname.startsWith("/app");
+  if (protectedPath && !connected) {
+    sessionStorage.setItem("twiggy_genie_return_to", pathname);
+    window.history.replaceState({}, "", "/");
+    setView("discover", false);
+    setAuthStatus("Sign in or start a guest session to continue. Browse after connecting.");
+    return;
+  }
+  const conversationMatch = /^\/app\/genie\/([^/]+)$/.exec(pathname);
+  const restaurantMatch = /^\/app\/restaurants\/([^/]+)$/.exec(pathname);
+  const orderMatch = /^\/app\/orders\/([^/]+)$/.exec(pathname);
+  if (conversationMatch && connected) {
+    void openConversation(decodeURIComponent(conversationMatch[1]), false);
+  } else {
+    if (viewForPath(pathname) !== "genie") activeConversationId = "";
+    setView(viewForPath(pathname), false);
+    if (orderMatch && connected) {
+      trackedOrderId = decodeURIComponent(orderMatch[1]);
+      if (elements.trackOrderId) elements.trackOrderId.value = trackedOrderId;
+      sessionStorage.setItem(ORDER_KEY, trackedOrderId);
+      void loadTrackedOrder(true);
+    }
+    if (restaurantMatch && connected) {
+      const id = decodeURIComponent(restaurantMatch[1]);
+      const restaurant = restaurantById.get(id);
+      if (restaurant) void openRestaurant(restaurant, false);
+      else void loadRestaurants().then(() => {
+        const loaded = restaurantById.get(id);
+        if (loaded) void openRestaurant(loaded, false);
+      });
+    }
+  }
 }
 
 function appendStreamingMessage() {
@@ -622,6 +739,7 @@ function syncProfileForm(profile) {
     return;
   }
   if (!profile) {
+    if (elements.profileAddressInput) elements.profileAddressInput.value = "";
     elements.profileBudgetInput.value = "";
     if (elements.profileAllergensOptions) {
       const inputs = elements.profileAllergensOptions.querySelectorAll(
@@ -632,6 +750,9 @@ function syncProfileForm(profile) {
       }
     }
     return;
+  }
+  if (elements.profileAddressInput) {
+    elements.profileAddressInput.value = typeof profile.address === "string" ? profile.address : "";
   }
   if (DIET_LABELS[profile.diet] && elements.profileDietSelect) {
     elements.profileDietSelect.value = profile.diet;
@@ -679,6 +800,27 @@ function updateCartIndicators() {
       "aria-label",
       `Open cart, ${cartItemCount} ${cartItemCount === 1 ? "item" : "items"}`,
     );
+  }
+  if (typeof document.querySelectorAll === "function") {
+    for (const count of document.querySelectorAll("[data-cart-count]")) {
+      count.textContent = String(cartItemCount);
+    }
+  }
+  if (elements.cartPageCount) {
+    elements.cartPageCount.textContent = `${cartItemCount} ${cartItemCount === 1 ? "item" : "items"}`;
+  }
+  if (elements.cartPageTotal) {
+    elements.cartPageTotal.textContent = formatRupees(currentCart.total);
+  }
+  if (elements.cartPageOpen) {
+    elements.cartPageOpen.disabled = !connected || cartItemCount === 0 || cartBusy;
+  }
+  if (elements.cartPageStatus) {
+    elements.cartPageStatus.textContent = connected
+      ? cartItemCount === 0
+        ? "Your cart is empty. Discover a restaurant or ask Genie for ideas."
+        : "Your cart is up to date with the server."
+      : "Sign in or start a guest session to use a personal cart.";
   }
   if (hasFullUi) {
     syncControls();
@@ -1075,6 +1217,143 @@ async function refreshCart() {
   }
 }
 
+async function loadConversations() {
+  if (!connected || !elements.conversationList) return;
+  const requestId = ++conversationRequestId;
+  if (elements.conversationStatus) elements.conversationStatus.textContent = "Loading saved conversations…";
+  try {
+    const query = elements.conversationSearch?.value.trim() ?? "";
+    const response = await fetch(`/api/genie/conversations${query ? `?q=${encodeURIComponent(query)}` : ""}`, {
+      headers: { authorization: `Bearer ${currentToken}` },
+    });
+    const payload = await readJson(response);
+    if (!response.ok) throw new ApiError(errorFromPayload(payload, "Could not load conversations"), response.status);
+    if (requestId !== conversationRequestId || !connected) return;
+    conversations = Array.isArray(payload.conversations) ? payload.conversations : [];
+    renderConversations();
+    if (elements.conversationStatus) {
+      elements.conversationStatus.textContent = `${conversations.length} saved ${conversations.length === 1 ? "conversation" : "conversations"}`;
+    }
+  } catch (error) {
+    if (requestId === conversationRequestId && elements.conversationStatus) {
+      elements.conversationStatus.textContent = errorMessage(error);
+    }
+  }
+}
+
+function renderConversations() {
+  if (!elements.conversationList) return;
+  elements.conversationList.replaceChildren();
+  netHidden(elements.conversationEmpty, conversations.length !== 0);
+  for (const conversation of conversations) {
+    const item = document.createElement("li");
+    item.className = "conversation-item";
+    if (conversation.id === activeConversationId) item.classList.add("is-active");
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "conversation-open";
+    open.textContent = conversation.title || "New conversation";
+    open.setAttribute("aria-current", conversation.id === activeConversationId ? "page" : "false");
+    on(open, "click", () => void openConversation(conversation.id));
+    const meta = makeNode("span", "conversation-meta", `${conversation.messageCount} messages · ${new Date(conversation.updatedAt).toLocaleDateString()}`);
+    const actions = makeNode("div", "conversation-actions");
+    const rename = makeNode("button", "text-button", "Rename");
+    rename.type = "button";
+    rename.setAttribute("aria-label", `Rename ${conversation.title}`);
+    on(rename, "click", () => void renameConversation(conversation));
+    const remove = makeNode("button", "text-button danger-text", "Delete");
+    remove.type = "button";
+    remove.setAttribute("aria-label", `Delete ${conversation.title}`);
+    on(remove, "click", () => void removeConversation(conversation));
+    actions.append(rename, remove);
+    item.append(open, meta, actions);
+    elements.conversationList.append(item);
+  }
+}
+
+async function createConversation() {
+  if (!connected) return;
+  try {
+    const response = await fetch("/api/genie/conversations", {
+      method: "POST",
+      headers: { authorization: `Bearer ${currentToken}` },
+    });
+    const payload = await readJson(response);
+    if (!response.ok) throw new ApiError(errorFromPayload(payload, "Could not start a conversation"), response.status);
+    activeConversationId = payload.conversation.id;
+    history = [];
+    resetMessages();
+    appendMessage("assistant", "Hi! What are you craving today?");
+    setView("genie");
+    await loadConversations();
+    elements.messageInput?.focus();
+  } catch (error) {
+    if (elements.conversationStatus) elements.conversationStatus.textContent = errorMessage(error);
+  }
+}
+
+async function openConversation(id, updateRoute = true) {
+  if (!connected) return;
+  const requestId = ++conversationRequestId;
+  try {
+    const response = await fetch(`/api/genie/conversations/${encodeURIComponent(id)}`, {
+      headers: { authorization: `Bearer ${currentToken}` },
+    });
+    const payload = await readJson(response);
+    if (!response.ok) throw new ApiError(errorFromPayload(payload, "Could not open conversation"), response.status);
+    if (requestId !== conversationRequestId || !connected) return;
+    activeConversationId = payload.conversation.id;
+    history = (payload.messages ?? []).map((message) => ({ role: message.role, content: message.content }));
+    renderStoredMessages(payload.messages ?? []);
+    setView("genie", updateRoute);
+    renderConversations();
+    elements.messageInput?.focus();
+  } catch (error) {
+    if (elements.conversationStatus) elements.conversationStatus.textContent = errorMessage(error);
+  }
+}
+
+async function renameConversation(conversation) {
+  const title = window.prompt("Rename this conversation", conversation.title);
+  if (title === null || !title.trim()) return;
+  try {
+    const response = await fetch(`/api/genie/conversations/${encodeURIComponent(conversation.id)}`, {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${currentToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ title: title.trim() }),
+    });
+    const payload = await readJson(response);
+    if (!response.ok) throw new ApiError(errorFromPayload(payload, "Could not rename conversation"), response.status);
+    await loadConversations();
+  } catch (error) {
+    if (elements.conversationStatus) elements.conversationStatus.textContent = errorMessage(error);
+  }
+}
+
+async function removeConversation(conversation) {
+  if (!window.confirm(`Delete “${conversation.title}”? This cannot be undone.`)) return;
+  try {
+    const response = await fetch(`/api/genie/conversations/${encodeURIComponent(conversation.id)}`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${currentToken}` },
+    });
+    if (!response.ok) {
+      const payload = await readJson(response);
+      throw new ApiError(errorFromPayload(payload, "Could not delete conversation"), response.status);
+    }
+    if (activeConversationId === conversation.id) {
+      activeConversationId = "";
+      history = [];
+      resetMessages();
+      showWelcome();
+      window.history.replaceState({}, "", "/app/genie");
+    }
+    await loadConversations();
+  } catch (error) {
+    if (elements.conversationStatus) elements.conversationStatus.textContent = errorMessage(error);
+  }
+}
+
 function showSessionEnded() {
   clearSession(SESSION_ENDED_MESSAGE);
 }
@@ -1137,6 +1416,15 @@ function updateMicButton() {
 }
 
 function clearSession(message) {
+  if (
+    hasFullUi &&
+    typeof window !== "undefined" &&
+    window.location?.pathname.startsWith("/app") &&
+    window.history
+  ) {
+    sessionStorage.setItem("twiggy_genie_return_to", window.location.pathname);
+    window.history.replaceState({}, "", "/");
+  }
   stopTrackPolling();
   stopVoiceInput();
   sessionStorage.removeItem(TOKEN_KEY);
@@ -1275,6 +1563,7 @@ async function loadRestaurants() {
       payload && Array.isArray(payload.restaurants)
         ? payload.restaurants.filter((item) => item && typeof item === "object")
         : [];
+    restaurantById = new Map(list.map((restaurant) => [restaurant.id, restaurant]));
 
     const selectedDiet = selectedDietFilter();
     if (selectedDiet !== "all" && list.length > 0) {
@@ -1539,9 +1828,13 @@ function closeMenuView() {
   setMenuStatus("");
 }
 
-async function openRestaurant(restaurant) {
+async function openRestaurant(restaurant, updateRoute = true) {
   if (!hasFullUi || !connected || !restaurant) {
     return;
+  }
+  if (updateRoute) {
+    const path = `/app/restaurants/${encodeURIComponent(restaurant.id)}`;
+    if (window.location && window.history && window.location.pathname !== path) window.history.pushState({}, "", path);
   }
   activeRestaurant = restaurant;
   activeDishes = [];
@@ -1993,6 +2286,7 @@ async function handleProfileSubmit(event) {
   }
   const diet = elements.profileDietSelect.value;
   const city = elements.profileCitySelect.value;
+  const address = elements.profileAddressInput?.value.trim() ?? "";
   const budgetText = elements.profileBudgetInput.value.trim();
   const budget = Number(budgetText);
   if (!DIET_LABELS[diet]) {
@@ -2001,6 +2295,10 @@ async function handleProfileSubmit(event) {
   }
   if (!CITIES.includes(city)) {
     setProfileStatus("Choose a valid city.");
+    return;
+  }
+  if (address.length < 5 || address.length > 200) {
+    setProfileStatus("Enter a delivery address between 5 and 200 characters.");
     return;
   }
   if (
@@ -2032,7 +2330,7 @@ async function handleProfileSubmit(event) {
         "content-type": "application/json",
         authorization: `Bearer ${currentToken}`,
       },
-      body: JSON.stringify({ diet, city, budget, allergens }),
+      body: JSON.stringify({ address, diet, city, budget, allergens }),
     });
     const payload = await readJson(response);
     if (!response.ok) {
@@ -2377,27 +2675,22 @@ async function handleTrackSubmit(event) {
   await loadTrackedOrder(true);
 }
 
-function setView(view) {
+function setView(view, syncRoute = true) {
   if (!hasFullUi) {
     return;
   }
-  const allowed = ["discover", "genie", "track", "profile"];
+  const allowed = ["discover", "genie", "cart", "track", "profile"];
   const target = allowed.includes(view) ? view : "discover";
   stopTrackPollingIfLeaving(target);
   document.body.dataset.view = target;
 
   const panels = document.querySelectorAll("[data-view-panel]");
   for (const panel of panels) {
-    if (target === "genie") {
-      if (panel.dataset.viewPanel === "discover") {
-        panel.hidden = false;
-      } else {
-        panel.hidden = true;
-      }
-    } else {
-      panel.hidden = panel.dataset.viewPanel !== target;
-    }
+    panel.hidden = panel.dataset.viewPanel !== target;
   }
+
+  const geniePanel = document.getElementById("genie-panel");
+  if (geniePanel) geniePanel.hidden = target !== "genie";
 
   const navButtons = document.querySelectorAll("[data-view-target]");
   for (const button of navButtons) {
@@ -2424,10 +2717,25 @@ function setView(view) {
       );
     }
   }
+  if (target === "cart") {
+    if (connected) {
+      void refreshCart();
+      if (window.innerWidth > 980 && !cartIsOpen) openCartDrawer();
+    }
+  }
+  if (target === "genie" && connected) {
+    void loadConversations();
+  }
   if (target === "profile" && !connected) {
     setProfileViewStatus(
       "Start demo or connect a token to view and edit your profile.",
     );
+  }
+  if (syncRoute && window.location && window.history) {
+    const path = navigationPath(target);
+    if (window.location && window.history && window.location.pathname !== path) {
+      window.history.pushState({}, "", path);
+    }
   }
 }
 
@@ -2481,6 +2789,7 @@ function setupVoiceInput() {
   updateMicButton();
   on(elements.micButton, "click", () => {
     if (voiceListening && voiceRecognition) {
+      intentionalVoiceStop = true;
       if (typeof voiceRecognition.stop === "function") {
         voiceRecognition.stop();
       }
@@ -2495,26 +2804,29 @@ function setupVoiceInput() {
     }
     try {
       const recognition = new Recognition();
+      intentionalVoiceStop = false;
       voiceRecognition = recognition;
       voiceListening = true;
       updateMicButton();
-      recognition.lang = "en-IN";
-      recognition.interimResults = false;
+      recognition.lang = currentProfile?.language === "hi-IN" ? "hi-IN" : "en-IN";
+      recognition.interimResults = true;
       recognition.maxAlternatives = 1;
+      let finalTranscript = "";
+      let interimTranscript = "";
       recognition.onresult = (event) => {
         const results = event && event.results ? event.results : [];
-        const result = results.length > 0 ? results[results.length - 1] : null;
-        const transcript =
-          result &&
-          result[0] &&
-          typeof result[0].transcript === "string"
-            ? result[0].transcript
-            : "";
-        if (transcript) {
-          elements.messageInput.value = transcript;
-          elements.messageInput.focus();
-          setChatStatus("Voice input captured. Review and send.");
+        interimTranscript = "";
+        for (let index = event.resultIndex ?? 0; index < results.length; index += 1) {
+          const result = results[index];
+          const transcript = result?.[0]?.transcript;
+          if (typeof transcript !== "string") continue;
+          if (result.isFinal) finalTranscript += `${transcript} `;
+          else interimTranscript += transcript;
         }
+        const preview = `${finalTranscript}${interimTranscript}`.trim();
+        if (preview) elements.messageInput.value = preview;
+        if (interimTranscript) setChatStatus("Listening… review the transcript before sending.");
+        else if (finalTranscript.trim()) setChatStatus("Voice input captured. Review and send.");
       };
       recognition.onerror = () => {
         voiceRecognition = null;
@@ -2526,9 +2838,16 @@ function setupVoiceInput() {
         voiceRecognition = null;
         voiceListening = false;
         updateMicButton();
-        if (connected && chatStatusText() === "Listening...") {
-          setChatStatus("Genie is ready.");
+        if (connected && finalTranscript.trim()) {
+          elements.messageInput.value = finalTranscript.trim();
+          elements.messageInput.focus();
+          setChatStatus("Voice input captured. Review the transcript, edit if needed, then send.");
+        } else if (connected && intentionalVoiceStop) {
+          setChatStatus("Voice capture stopped. You can review or edit any captured words.");
+        } else if (connected && chatStatusText().startsWith("Listening")) {
+          setChatStatus("No speech was captured. Check microphone permission and try again.");
         }
+        intentionalVoiceStop = false;
       };
       setChatStatus("Listening...");
       recognition.start();
@@ -2585,6 +2904,19 @@ function setupUi() {
   netHidden(elements.profileRetry, true);
   netHidden(elements.chatErrorRetry, true);
   netHidden(elements.cartBackdrop, true);
+
+  on(elements.newConversation, "click", () => void createConversation());
+  on(elements.navLogin, "click", () => openPublicAuth("login"));
+  on(elements.navSignup, "click", () => openPublicAuth("signup"));
+  on(elements.conversationSearch, "input", () => {
+    if (conversationSearchTimer !== null) clearTimeout(conversationSearchTimer);
+    conversationSearchTimer = setTimeout(() => void loadConversations(), 180);
+  });
+  on(elements.cartPageOpen, "click", () => {
+    openCartDrawer();
+  });
+  on(elements.cartPageGenie, "click", () => navigateTo("genie"));
+  on(elements.cartPageDiscover, "click", () => navigateTo("discover"));
 
   const storedOrder = sessionStorage.getItem(ORDER_KEY);
   if (storedOrder) {
@@ -2663,6 +2995,7 @@ function setupUi() {
     if (cartIsOpen) {
       closeCartDrawer();
     } else {
+      if (window.location?.pathname.startsWith("/app")) navigateTo("cart");
       openCartDrawer();
     }
   });
@@ -2753,7 +3086,7 @@ function setupUi() {
   for (const button of navButtons) {
     on(button, "click", () => {
       const target = button.dataset.viewTarget;
-      setView(target);
+      navigateTo(target);
       if (target === "genie" && connected && !busy) {
         if (elements.messageInput && typeof elements.messageInput.focus === "function") {
           elements.messageInput.focus();
@@ -2786,7 +3119,7 @@ function setupUi() {
   const brand = document.querySelector(".brand");
   on(brand, "click", (event) => {
     event.preventDefault();
-    setView("discover");
+    navigateTo("discover");
     window.scrollTo({ top: 0, behavior: scrollBehavior() });
   });
 }
@@ -2841,6 +3174,16 @@ async function activateSession(tokenValue) {
   if (hasFullUi && connected) {
     await loadRestaurants();
     await loadOrderHistory();
+    await loadConversations();
+  }
+  const intended = sessionStorage.getItem("twiggy_genie_return_to");
+  if (intended?.startsWith("/app") && typeof window !== "undefined" && window.history) {
+    sessionStorage.removeItem("twiggy_genie_return_to");
+    window.history.replaceState({}, "", intended);
+    syncBrowserRoute();
+  } else if (typeof window !== "undefined" && window.history && (window.location?.pathname === "/" || window.location?.pathname === "/guest")) {
+    window.history.replaceState({}, "", "/app");
+    syncBrowserRoute();
   }
   return true;
 }
@@ -3006,6 +3349,25 @@ async function sendMessage(event) {
     return;
   }
 
+  if (hasFullUi && !activeConversationId) {
+    try {
+      const created = await fetch("/api/genie/conversations", {
+        method: "POST",
+        headers: { authorization: `Bearer ${currentToken}` },
+      });
+      const createdPayload = await readJson(created);
+      if (!created.ok) throw new ApiError(errorFromPayload(createdPayload, "Could not save this conversation"), created.status);
+      activeConversationId = createdPayload.conversation.id;
+      if (typeof window !== "undefined" && window.history) {
+        window.history.replaceState({}, "", navigationPath("genie"));
+      }
+    } catch (error) {
+      setChatStatus(errorMessage(error));
+      appendMessage("notice", "Your message was not sent because the conversation could not be saved.");
+      return;
+    }
+  }
+
   const outgoingHistory = history.slice(-HISTORY_LIMIT);
   lastChatMessage = message;
   appendMessage("user", message);
@@ -3023,7 +3385,11 @@ async function sendMessage(event) {
         accept: "text/event-stream",
         authorization: `Bearer ${currentToken}`,
       },
-      body: JSON.stringify({ message, history: outgoingHistory }),
+      body: JSON.stringify({
+        message,
+        ...(activeConversationId ? { conversationId: activeConversationId } : {}),
+        history: outgoingHistory,
+      }),
     });
     if (!response.ok) {
       const payload = await readJson(response);
@@ -3095,6 +3461,7 @@ async function sendMessage(event) {
     history.push({ role: "user", content: message });
     history.push({ role: "assistant", content: reply });
     history = history.slice(-HISTORY_LIMIT);
+    void loadConversations();
     lastChatMessage = "";
     await refreshCart();
     if (connected) {
@@ -3104,7 +3471,19 @@ async function sendMessage(event) {
       }
     }
   } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      showSessionEnded();
+      return;
+    }
     appendMessage("notice", errorMessage(error));
+    if (activeConversationId) {
+      const refreshed = await fetch(`/api/genie/conversations/${encodeURIComponent(activeConversationId)}`, {
+        headers: { authorization: `Bearer ${currentToken}` },
+      }).then(readJson).catch(() => null);
+      if (Array.isArray(refreshed?.messages)) {
+        history = refreshed.messages.map((entry) => ({ role: entry.role, content: entry.content }));
+      }
+    }
     setChatStatus("Request failed. You can try again.");
     if (hasFullUi) {
       setChatRetryVisible(true);
@@ -3167,17 +3546,35 @@ if (hasFullUi) {
 async function init() {
   if (hasFullUi) {
     setupUi();
+    if (typeof window !== "undefined" && window.addEventListener) on(window, "popstate", syncBrowserRoute);
+  }
+  let initialPath = typeof window !== "undefined" ? window.location?.pathname ?? "/" : "/";
+  if (hasFullUi && initialPath.startsWith("/app") && !sessionStorage.getItem(TOKEN_KEY)) {
+    sessionStorage.setItem("twiggy_genie_return_to", initialPath);
+    if (window.history) {
+      window.history.replaceState({}, "", "/");
+      initialPath = "/";
+    }
   }
   syncControls();
+  if (hasFullUi) setView(viewForPath(initialPath), false);
+  if (hasFullUi && (initialPath === "/login" || initialPath === "/signup")) {
+    openPublicAuth(initialPath === "/signup" ? "signup" : "login");
+  }
   if (hasFullUi) {
     renderCart(null);
   }
   const stored = sessionStorage.getItem(TOKEN_KEY);
   if (!stored) {
+    if (initialPath === "/guest") {
+      await startDemo();
+      return;
+    }
     return;
   }
   setBusy(true);
   await activateSession(stored);
+  if (connected && hasFullUi) syncBrowserRoute();
   setBusy(false);
 }
 

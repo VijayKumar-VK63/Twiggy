@@ -110,6 +110,31 @@ export const MIGRATIONS: Migration[] = [
       DELETE FROM tokens WHERE expires_at IS NULL;
     `,
   },
+  {
+    version: 4,
+    name: "persistent Genie conversations",
+    sql: `
+      CREATE TABLE genie_conversations (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE genie_messages (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES genie_conversations(id) ON DELETE CASCADE,
+        role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+        content TEXT NOT NULL,
+        metadata TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_genie_conversations_user_updated
+        ON genie_conversations(user_id, updated_at DESC);
+      CREATE INDEX idx_genie_messages_conversation_created
+        ON genie_messages(conversation_id, created_at, id);
+    `,
+  },
 ];
 
 export function runMigrations(db: Db, migrations: Migration[] = MIGRATIONS): number[] {

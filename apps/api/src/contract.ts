@@ -3,6 +3,7 @@ export const MCP_PATH = "/mcp";
 export const GENIE_PATH = "/genie";
 export const GENIE_CHAT_PATH = "/api/genie/chat";
 export const GENIE_CHAT_STREAM_PATH = "/api/genie/chat/stream";
+export const GENIE_CONVERSATIONS_PATH = "/api/genie/conversations";
 export const SIGNUP_PATH = "/api/auth/signup";
 export const LOGIN_PATH = "/api/auth/login";
 export const LOGOUT_PATH = "/api/auth/logout";

@@ -223,6 +223,20 @@ The dark-plum, orange, and cream interface is responsive down to 390px and inclu
 
 `POST /api/genie/chat` requires `Authorization: Bearer <token>` and returns JSON.
 
+### Persistent conversations
+
+Authenticated conversations are stored in SQLite and scoped to their owning user. The API provides:
+
+- `GET /api/genie/conversations?q=<title>` — list recent conversations (up to 100), optionally filtered by title.
+- `POST /api/genie/conversations` — create a conversation and return its server-generated ID.
+- `GET /api/genie/conversations/:id` — retrieve the conversation and ordered messages; another user's ID returns `404`.
+- `PATCH /api/genie/conversations/:id` with `{"title":"Dinner ideas"}` — rename an owned conversation.
+- `DELETE /api/genie/conversations/:id` — delete the conversation and its messages.
+
+Send `conversationId` with `message` to `/api/genie/chat` or `/api/genie/chat/stream` to continue that thread. For a conversation request, history is read from the server and client-supplied `history` is not trusted. User messages, guarded assistant replies, bounded tool name/status metadata, and safe provider-failure replies are persisted. Existing clients may omit `conversationId`; their legacy client-supplied history behavior remains available and is not persisted.
+
+The frontend deep links are served by the existing SPA at `/login`, `/signup`, `/guest`, `/app/discover`, `/app/genie`, `/app/genie/:conversationId`, `/app/restaurants/:id`, `/app/cart`, `/app/orders`, and `/app/profile`. Browser routing and route guards are client-side navigation aids only; each data route still independently requires a valid bearer token. Guest mode uses a fresh, isolated evaluation profile and temporary browser-session token, not a shared account.
+
 `POST /api/genie/chat/stream` accepts the same bearer token, body, validation rules, provider configuration, rate limit, turn lock, deadline, and error status codes (`401`, `503`, `400`, `429`, `409`) as `/api/genie/chat`. On a valid turn it returns `200` with `Content-Type: text/event-stream; charset=utf-8`, `Cache-Control: no-cache, no-transform`, `Connection: keep-alive`, and `X-Accel-Buffering: no`. Each `data:` line is a JSON event:
 
 - `{"type":"start"}` is written first.
